@@ -772,7 +772,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-11-28c';
+  const APP_BUILD = '2026-11-29a';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -3204,10 +3204,40 @@
     }
   }
   async function rebuildTotals(){
-    const ledger = await getLedger();
-    const fresh = computeTotals(ledger);
-    await saveDoc(K_TOTALS, fresh);
+    // Past months change only when a month rolls; the live document is read
+    // inside the transaction, so an award landing mid-rebuild makes this
+    // start again instead of being overwritten by an older count.
+    const months = await getList(K_LEDGER_INDEX);
+    const past = (await Promise.all(months.map(m => getList(ledgerDocFor(m))))).flat();
+    const lref = db.collection('appdata').doc(K_LEDGER);
+    const tref = db.collection('appdata').doc(K_TOTALS);
+    let fresh = null;
+    await db.runTransaction(async tx => {
+      const ld = await tx.get(lref);
+      const live = ld.exists ? (ld.data().value || []) : [];
+      // One copy per entry: an entry caught mid-move between the live
+      // document and its month document sits in both, and counts once.
+      const seen = new Set();
+      const ledger = past.concat(live).filter(l => l && !seen.has(l.id) && seen.add(l.id));
+      fresh = computeTotals(ledger);
+      fresh.rebuiltOn = todayStr();
+      tx.set(tref, { value: fresh });
+    });
+    cacheDrop(K_TOTALS);
     return fresh;
+  }
+  // Once a day, the first admin screen to open rebuilds the summary from the
+  // ledger in the background, so any drift — however it got in — is gone by
+  // the next morning instead of building up.
+  let _totalsHealChecked = false;
+  async function healTotalsDaily(){
+    if(_totalsHealChecked) return;
+    _totalsHealChecked = true;
+    try{
+      const t = await getTotals();
+      if(t && t.rebuiltOn === todayStr()) return;
+      await rebuildTotals();
+    }catch(e){ console.error('Daily totals rebuild skipped:', e); }
   }
   // Single place that appends to the ledger, so the cache can never be
   // updated in one code path and forgotten in another.
@@ -3219,7 +3249,7 @@
     if(!entries || entries.length === 0) return true;
     const ref = db.collection('appdata').doc(K_LEDGER);
     cacheDrop(K_LEDGER);
-    let ledger = null, startIdx = 0;
+    let ledger = null, startIdx = 0, added = [];
     try{
       // Roll last month out before appending, so the live document only
       // ever holds the current month and this transaction stays small.
@@ -3240,6 +3270,7 @@
         const existing = new Set(current.map(l => l.id));
         const toAdd = entries.filter(e => !existing.has(e.id));
         startIdx = current.length;
+        added = toAdd;
         ledger = current.concat(toAdd);
         tx.set(ref, { value: ledger });
       });
@@ -3250,24 +3281,38 @@
     }
     await addRedemptions(entries);
     await dayTopTouched(entries);
-    try{
-      const cached = await getTotals();
-      // Without a cache the totals have to come from every month, not from
-      // the slice of this one that happens to be in hand.
-      const t = (cached && cached.byWorker) ? cached
-        : computeTotals((await getLedger()).filter(l => !entries.some(e => e.id === l.id)));
-      entries.forEach((l, n)=>{
-        const e = t.byWorker[l.workerId] = t.byWorker[l.workerId] || { earned:0, balance:0, reachedAt:'' };
-        if(l.type === 'earned'){
-          e.earned += l.points || 0; e.balance += l.points || 0;
-          const key = (l.at || (l.date ? l.date+'T00:00:00.000Z' : '')) + '#' + String(startIdx + n).padStart(8,'0');
-          if(key > e.reachedAt) e.reachedAt = key;
-        } else { e.balance -= l.points || 0; }
-      });
-      t.entryCount = (Number(t.entryCount) || 0) + entries.length;
-      await saveDoc(K_TOTALS, t);
-    }catch(e){
-      console.error('Could not update totals cache — rebuild from the Rewards tab:', e);
+    // The balance summary is updated inside a transaction too. It used to be
+    // read, changed and written back plainly, so two awards landing together
+    // (an admin and a head approving at once) each started from the same
+    // copy and the second write wiped out the first one's points: the
+    // ledger was right but the balance shown was short. Only entries this
+    // call actually added are counted, so a retry can't count one twice.
+    if(added.length){
+      try{
+        const tref = db.collection('appdata').doc(K_TOTALS);
+        let missing = false;
+        await db.runTransaction(async tx => {
+          const d = await tx.get(tref);
+          // A fresh copy each attempt: a transaction can run more than once.
+          const t = d.exists && d.data().value ? JSON.parse(JSON.stringify(d.data().value)) : null;
+          if(!t || !t.byWorker){ missing = true; return; }
+          added.forEach((l, n)=>{
+            const e = t.byWorker[l.workerId] = t.byWorker[l.workerId] || { earned:0, balance:0, reachedAt:'' };
+            if(l.type === 'earned'){
+              e.earned += l.points || 0; e.balance += l.points || 0;
+              const key = (l.at || (l.date ? l.date+'T00:00:00.000Z' : '')) + '#' + String(startIdx + n).padStart(8,'0');
+              if(key > e.reachedAt) e.reachedAt = key;
+            } else { e.balance -= l.points || 0; }
+          });
+          t.entryCount = (Number(t.entryCount) || 0) + added.length;
+          tx.set(tref, { value: t });
+        });
+        cacheDrop(K_TOTALS);
+        // No summary yet: build it from the ledger, which already has these.
+        if(missing) await rebuildTotals();
+      }catch(e){
+        console.error('Could not update totals cache — rebuild from the Rewards tab:', e);
+      }
     }
     return true;
   }
@@ -8085,6 +8130,7 @@
     `;
     wireBuildTag();
     fillDayTop('admin-daytop', null);
+    healTotalsDaily();
     // Signing out is now a tap on your own name rather than a separate
     // word, which is how the forwarding board does it — so it asks first.
     const soEl = document.getElementById('admin-signout');
