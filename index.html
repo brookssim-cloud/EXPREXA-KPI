@@ -772,7 +772,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-11-29a';
+  const APP_BUILD = '2026-11-29b';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -1930,6 +1930,9 @@
   const K_DISMISSED = 'perf-dismissed-daily'; // worker+template combos permanently removed by admin
   const K_FAILS = 'perf-fails'; // record of daily tasks / challenger tasks a worker did not complete in time
   const K_HOLIDAY_CLOSURES = 'perf-holiday-closures'; // dates + roles that don't get daily tasks generated
+  // Saved "who is closed" selections for closures, so a usual holiday is a
+  // date and one tap. One can be the default, loaded when the page opens.
+  const K_CLOSURE_TEMPLATES = 'perf-closure-templates';
 
   // Submissions carry embedded proof photos, so — unlike every other list
   // above, which lives as one JSON array inside a single Firestore document —
@@ -10224,6 +10227,17 @@
         <div class="help">Mark a date as closed for whole roles, specific people, or both — e.g. a holiday only some departments observe, or one person on leave. No daily tasks generate for them that day. Adding a closure for a date that's already passed also clears that date's fails and removes any tasks still sitting on their list.</div>
         <div class="field"><label>Date</label><input type="date" id="holiday-date"></div>
         <div class="field">
+          <label>Template <span style="font-weight:400;color:var(--muted);">— fills in who is closed; change anything below before adding</span></label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <select id="hct-pick" style="flex:1;min-width:180px;"></select>
+            <button type="button" class="btn btn-ghost btn-sm" id="hct-save">Save as new</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="hct-update" style="display:none;">Update</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="hct-default" style="display:none;">Make default</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="hct-delete" style="display:none;color:var(--red);">Delete</button>
+          </div>
+          <div id="hct-msg" style="margin-top:6px;font-size:12px;"></div>
+        </div>
+        <div class="field">
           <label>Who is closed <span style="font-weight:400;color:var(--muted);">— tick a role, then untick anyone who is working</span></label>
           <div id="holiday-picker"></div>
         </div>
@@ -10440,7 +10454,60 @@
 
     await drawDismissedList(workers);
 
-    const holidayPicker = mountPeoplePicker(document.getElementById('holiday-picker'), 'hp', roles, workers);
+    let holidayPicker = mountPeoplePicker(document.getElementById('holiday-picker'), 'hp', roles, workers);
+    // ---- Closure templates ----
+    let hcTemplates = [];
+    const hctPick = document.getElementById('hct-pick');
+    const hctMsg = (t, ok) => { const m = document.getElementById('hct-msg'); m.style.color = ok ? 'var(--green)' : 'var(--red)'; m.textContent = t; };
+    function loadTemplate(id){
+      const t = hcTemplates.find(x => x.id === id);
+      holidayPicker = mountPeoplePicker(document.getElementById('holiday-picker'), 'hp', roles, workers,
+        t ? { roles: t.roles || [], workerIds: t.workerIds || [] } : null);
+      ['hct-update','hct-default','hct-delete'].forEach(k => document.getElementById(k).style.display = t ? '' : 'none');
+      document.getElementById('hct-default').textContent = t && t.isDefault ? 'Default ✓' : 'Make default';
+    }
+    function drawTemplatePick(selectId){
+      hctPick.innerHTML = `<option value="">— No template —</option>` + hcTemplates.slice()
+        .sort((a,b) => (b.isDefault?1:0) - (a.isDefault?1:0) || String(a.name).localeCompare(String(b.name)))
+        .map(t => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name)}${t.isDefault ? ' (default)' : ''}</option>`).join('');
+      hctPick.value = selectId || '';
+      loadTemplate(hctPick.value);
+    }
+    async function saveTemplates(next){
+      const ok = await setList(K_CLOSURE_TEMPLATES, next);
+      if(ok) hcTemplates = next;
+      return ok;
+    }
+    hcTemplates = await getList(K_CLOSURE_TEMPLATES);
+    const hcDefault = hcTemplates.find(t => t.isDefault);
+    drawTemplatePick(hcDefault ? hcDefault.id : '');
+    hctPick.onchange = () => { loadTemplate(hctPick.value); hctMsg('', true); };
+    document.getElementById('hct-save').onclick = async () => {
+      const v = holidayPicker.value();
+      if(!v.roles.length && !v.workerIds.length) return hctMsg('Tick who is closed first, then save it.');
+      const name = (prompt('Name this template, e.g. "Public holiday — all office"') || '').trim();
+      if(!name) return;
+      const t = { id: uid(), name, roles: v.roles, workerIds: v.workerIds, isDefault: hcTemplates.length === 0 };
+      if(await saveTemplates(hcTemplates.concat([t]))){ drawTemplatePick(t.id); hctMsg(`Saved "${name}".` + (t.isDefault ? ' It is the default.' : ''), true); }
+      else hctMsg('Could not save — try again.');
+    };
+    document.getElementById('hct-update').onclick = async () => {
+      const id = hctPick.value, v = holidayPicker.value();
+      if(!id) return;
+      if(!v.roles.length && !v.workerIds.length) return hctMsg('Nobody is ticked — tick who is closed first.');
+      const next = hcTemplates.map(t => t.id === id ? Object.assign({}, t, { roles: v.roles, workerIds: v.workerIds }) : t);
+      if(await saveTemplates(next)){ drawTemplatePick(id); hctMsg('Template updated.', true); } else hctMsg('Could not save — try again.');
+    };
+    document.getElementById('hct-default').onclick = async () => {
+      const id = hctPick.value; if(!id) return;
+      const next = hcTemplates.map(t => Object.assign({}, t, { isDefault: t.id === id }));
+      if(await saveTemplates(next)){ drawTemplatePick(id); hctMsg('This template now loads when the page opens.', true); } else hctMsg('Could not save — try again.');
+    };
+    document.getElementById('hct-delete').onclick = async () => {
+      const id = hctPick.value, t = hcTemplates.find(x => x.id === id);
+      if(!t || !confirm(`Delete the template "${t.name}"? Closures already added are not changed.`)) return;
+      if(await saveTemplates(hcTemplates.filter(x => x.id !== id))){ drawTemplatePick(''); hctMsg('Template deleted.', true); } else hctMsg('Could not save — try again.');
+    };
     document.getElementById('holiday-add').onclick = async function(){
       const date = document.getElementById('holiday-date').value;
       const { roles: selectedRoles, workerIds: selectedWorkers } = holidayPicker.value();
@@ -10501,7 +10568,8 @@
         }
 
         document.getElementById('holiday-date').value = '';
-        holidayPicker.reset();
+        // Back to the chosen template, ready for the next date.
+        loadTemplate(hctPick.value);
         msg.style.color='var(--green)';
         const bits = [];
         if(clearedActive > 0) bits.push(`removed ${clearedActive} active task${clearedActive===1?'':'s'}`);
