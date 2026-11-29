@@ -772,7 +772,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-11-29b';
+  const APP_BUILD = '2026-11-29d';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -10242,6 +10242,7 @@
           <div id="holiday-picker"></div>
         </div>
         <button class="btn btn-amber btn-block" id="holiday-add">Add Closure</button>
+        <button type="button" class="btn btn-ghost btn-block" id="holiday-cancel" style="display:none;margin-top:6px;">Cancel editing</button>
         <div id="holiday-msg" style="margin-top:8px;font-size:12.5px;"></div>
         <div id="holiday-list" style="margin-top:14px;"></div>
       </div>
@@ -10508,80 +10509,140 @@
       if(!t || !confirm(`Delete the template "${t.name}"? Closures already added are not changed.`)) return;
       if(await saveTemplates(hcTemplates.filter(x => x.id !== id))){ drawTemplatePick(''); hctMsg('Template deleted.', true); } else hctMsg('Could not save — try again.');
     };
-    document.getElementById('holiday-add').onclick = async function(){
+    // ---- Editing an existing closure ----
+    // The form doubles as the editor: Edit loads that closure's date and
+    // people into it, the button turns into "Save changes", and Cancel puts
+    // it back to adding.
+    let editingClosureId = null;
+    const holidayAddBtn = document.getElementById('holiday-add');
+    const holidayCancelBtn = document.getElementById('holiday-cancel');
+    function stopClosureEdit(){
+      editingClosureId = null;
+      holidayAddBtn.textContent = 'Add Closure';
+      holidayCancelBtn.style.display = 'none';
+      document.getElementById('holiday-date').value = '';
+      loadTemplate(hctPick.value);
+    }
+    _startClosureEdit = function(c){
+      editingClosureId = c.id;
+      document.getElementById('holiday-date').value = c.date;
+      holidayPicker = mountPeoplePicker(document.getElementById('holiday-picker'), 'hp', roles, workers,
+        { roles: c.roles || [], workerIds: c.workerIds || [] });
+      holidayAddBtn.textContent = 'Save changes';
+      holidayCancelBtn.style.display = '';
+      const msg = document.getElementById('holiday-msg');
+      msg.style.color = 'var(--muted)';
+      msg.textContent = `Editing the closure for ${c.date} — change the date or who is closed, then Save changes.`;
+      document.getElementById('holiday-date').scrollIntoView({ behavior:'smooth', block:'center' });
+    };
+    holidayCancelBtn.onclick = ()=>{ stopClosureEdit(); document.getElementById('holiday-msg').textContent = ''; };
+
+    holidayAddBtn.onclick = async function(){
       const date = document.getElementById('holiday-date').value;
       const { roles: selectedRoles, workerIds: selectedWorkers } = holidayPicker.value();
       const msg = document.getElementById('holiday-msg');
       if(!date){ msg.style.color='var(--red)'; msg.textContent='Please pick a date.'; return; }
       if(selectedRoles.length===0 && selectedWorkers.length===0){ msg.style.color='var(--red)'; msg.textContent='Select at least one role or person.'; return; }
-      this.disabled = true; this.textContent = 'Adding…';
+      const editing = editingClosureId;
+      this.disabled = true; this.textContent = editing ? 'Saving…' : 'Adding…';
       const closures = await getHolidayClosures();
-      closures.push({ id: uid(), date, roles: selectedRoles, workerIds: selectedWorkers, createdAt: new Date().toISOString() });
-      const ok = await setList(K_HOLIDAY_CLOSURES, closures);
-      if(ok){
-        // Backdated closure: an admin often only remembers to mark the holiday
-        // after the fact, by which point workers have already been failed for
-        // tasks on a day the office was shut. Clear those retroactively rather
-        // than making them appeal it one by one.
-        let cleared = 0;
-        let clearedActive = 0;
-        try{
-          const [fails, allWorkers, targets, pendingSubs] = await Promise.all([getFails(), getWorkers(), getTargets(), getPendingSubs()]);
-          const roleSet = new Set(selectedRoles);
-          const workerSet = new Set(selectedWorkers);
-          const roleById = {}; allWorkers.forEach(w=>{ roleById[w.id] = w.role; });
-          const isClosedFor = id => workerSet.has(id) || roleSet.has(roleById[id]);
-          const pendingTargetIds = pendingTargetIdSet(pendingSubs);
-          const matches = f => {
-            if(!isClosedFor(f.workerId)) return false;
-            if(f.type === 'sidequest') return false; // challenger tasks are opt-in, not affected by a closure
-            // Prefer the task's own date; older records predate that field, so
-            // fall back to the day the fail was recorded.
-            const d = f.taskDate || String(f.failedAt || '').slice(0,10);
-            return d === date;
-          };
-          const keptFails = fails.filter(f=>!matches(f));
-          cleared = fails.length - keptFails.length;
-          if(cleared > 0){
-            await setFailsAndCounts(keptFails);
-            await recomputeAndPublishScores();
-          }
-
-          // Clear out that date's tasks so workers aren't left holding items
-          // for a day the office was shut. Covers two cases: ones already
-          // marked failed, and ones still sitting active (a closure added
-          // mid-day, before the list had even closed).
-          const dropIds = [];
-          targets.forEach(t=>{
-            if(t.sideQuestId) return;                           // challenger tasks are opt-in
-            if(t.isWeekly) return;                              // a weekly spans the week; one closed day shouldn't void it
-            if(!isClosedFor(t.workerId)) return;
-            if(t.createdAt !== date) return;
-            if(t.status === 'achieved') return;                 // already approved — points earned, leave it
-            if(pendingTargetIds.has(t.id)) return;              // awaiting review — let the admin decide
-            if(t.status === 'active') clearedActive++;
-            dropIds.push(t.id);                                 // drop active + failed for that date
-          });
-          if(dropIds.length) await applyTargetDeltas({ removeIds: dropIds });
-        }catch(e){
-          console.error('Could not clear fails for backdated closure:', e);
+      let before = null, list;
+      if(editing){
+        before = closures.find(c=>c.id===editing);
+        if(!before){
+          msg.style.color='var(--red)'; msg.textContent='That closure is no longer there — it may have been removed. Add it again instead.';
+          this.disabled = false; stopClosureEdit(); drawHolidayClosuresList(); return;
         }
-
-        document.getElementById('holiday-date').value = '';
-        // Back to the chosen template, ready for the next date.
-        loadTemplate(hctPick.value);
+        const after = { ...before, date, roles: selectedRoles, workerIds: selectedWorkers, editedAt: new Date().toISOString() };
+        list = closures.map(c=> c.id===editing ? after : c);
+      } else {
+        list = closures.concat([{ id: uid(), date, roles: selectedRoles, workerIds: selectedWorkers, createdAt: new Date().toISOString() }]);
+      }
+      const ok = await setList(K_HOLIDAY_CLOSURES, list);
+      if(ok){
+        // Anyone the edit took off the closure (or the old date, if the date
+        // moved) gets that day's daily tasks back. The list passed in already
+        // holds the edited closure, so people still closed stay closed.
+        let restored = 0;
+        if(before){
+          try{ restored = await restoreDailyAfterClosureRemoved(before, list); }
+          catch(e){ console.error('Could not give the day\'s tasks back:', e); }
+        }
+        const { cleared, clearedActive } = await applyClosureCleanup(date, selectedRoles, selectedWorkers);
+        this.disabled = false;
+        if(editing) stopClosureEdit();
+        else {
+          document.getElementById('holiday-date').value = '';
+          // Back to the chosen template, ready for the next date.
+          loadTemplate(hctPick.value);
+          this.textContent = 'Add Closure';
+        }
         msg.style.color='var(--green)';
         const bits = [];
+        if(restored > 0) bits.push(`gave back ${restored} daily task${restored===1?'':'s'}`);
         if(clearedActive > 0) bits.push(`removed ${clearedActive} active task${clearedActive===1?'':'s'}`);
         if(cleared > 0) bits.push(`cleared ${cleared} fail${cleared===1?'':'s'}`);
-        msg.textContent = bits.length
-          ? `Closure added — also ${bits.join(' and ')} for that date.`
-          : 'Closure added.';
+        const head = editing ? 'Closure updated' : 'Closure added';
+        msg.textContent = bits.length ? `${head} — also ${bits.join(', ')}.` : `${head}.`;
         drawHolidayClosuresList();
-      } else { msg.style.color='var(--red)'; msg.textContent='Could not save — try again.'; }
-      this.disabled = false; this.textContent = 'Add Closure';
+      } else {
+        msg.style.color='var(--red)'; msg.textContent='Could not save — try again.';
+        this.disabled = false; this.textContent = editing ? 'Save changes' : 'Add Closure';
+      }
     };
     await drawHolidayClosuresList();
+  }
+  let _startClosureEdit = null;
+  // Clears a closed date for the people it covers: that date's fails (an
+  // admin often only marks the holiday after the fact, by which point workers
+  // have already been failed for a day the office was shut) and that date's
+  // tasks still sitting active or failed on their list.
+  async function applyClosureCleanup(date, selectedRoles, selectedWorkers){
+    let cleared = 0;
+    let clearedActive = 0;
+    try{
+      const [fails, allWorkers, targets, pendingSubs] = await Promise.all([getFails(), getWorkers(), getTargets(), getPendingSubs()]);
+      const roleSet = new Set(selectedRoles);
+      const workerSet = new Set(selectedWorkers);
+      const roleById = {}; allWorkers.forEach(w=>{ roleById[w.id] = w.role; });
+      const isClosedFor = id => workerSet.has(id) || roleSet.has(roleById[id]);
+      const pendingTargetIds = pendingTargetIdSet(pendingSubs);
+      const matches = f => {
+        if(!isClosedFor(f.workerId)) return false;
+        if(f.type === 'sidequest') return false; // challenger tasks are opt-in, not affected by a closure
+        // Prefer the task's own date; older records predate that field, so
+        // fall back to the day the fail was recorded.
+        const d = f.taskDate || String(f.failedAt || '').slice(0,10);
+        return d === date;
+      };
+      const keptFails = fails.filter(f=>!matches(f));
+      cleared = fails.length - keptFails.length;
+      if(cleared > 0){
+        await setFailsAndCounts(keptFails);
+        await recomputeAndPublishScores();
+      }
+
+      // Clear out that date's tasks so workers aren't left holding items
+      // for a day the office was shut. Covers two cases: ones already
+      // marked failed, and ones still sitting active (a closure added
+      // mid-day, before the list had even closed).
+      const dropIds = [];
+      targets.forEach(t=>{
+        if(t.sideQuestId) return;                           // challenger tasks are opt-in
+        if(t.isWeekly) return;                              // a weekly spans the week; one closed day shouldn't void it
+        if(!isClosedFor(t.workerId)) return;
+        if(t.createdAt !== date) return;
+        if(t.status === 'achieved') return;                 // already approved — points earned, leave it
+        if(pendingTargetIds.has(t.id)) return;              // awaiting review — let the admin decide
+        if(t.status === 'active') clearedActive++;
+        dropIds.push(t.id);                                 // drop active + failed for that date
+      });
+      if(dropIds.length) await applyTargetDeltas({ removeIds: dropIds });
+    }catch(e){
+      console.error('Could not clear fails for backdated closure:', e);
+    }
+
+    return { cleared, clearedActive };
   }
   async function drawHolidayClosuresList(){
     const el = document.getElementById('holiday-list');
@@ -10606,16 +10667,66 @@
               ...(c.workerIds||[]).map(id=>escapeHtml(nameById[id] || 'removed worker'))
             ].join(', ') || 'nobody'
           }</div>
-          <button class="btn btn-ghost btn-sm" data-holiday-remove="${c.id}" style="padding:4px 9px;">Remove</button>
+          <div style="display:flex;gap:6px;flex-shrink:0;">
+            <button class="btn btn-ghost btn-sm" data-holiday-edit="${c.id}" style="padding:4px 9px;">Edit</button>
+            <button class="btn btn-ghost btn-sm" data-holiday-remove="${c.id}" style="padding:4px 9px;">Remove</button>
+          </div>
         </div>`;
     }).join('') + (hiddenCount>0 ? `<div class="help" style="margin-top:8px;margin-bottom:0;">${hiddenCount} older closure${hiddenCount===1?'':'s'} hidden.</div>` : '');
+    el.querySelectorAll('[data-holiday-edit]').forEach(btn=>{
+      btn.onclick = ()=>{ const c = closures.find(x=>x.id===btn.dataset.holidayEdit); if(c && _startClosureEdit) _startClosureEdit(c); };
+    });
     el.querySelectorAll('[data-holiday-remove]').forEach(btn=>{
       btn.onclick = async ()=>{
+        btn.disabled = true; btn.textContent = 'Removing…';
         const all = await getHolidayClosures();
-        await setList(K_HOLIDAY_CLOSURES, all.filter(c=>c.id!==btn.dataset.holidayRemove));
+        const gone = all.find(c=>c.id===btn.dataset.holidayRemove);
+        const left = all.filter(c=>c.id!==btn.dataset.holidayRemove);
+        const ok = await setList(K_HOLIDAY_CLOSURES, left);
+        let restored = 0;
+        if(ok && gone){
+          try{ restored = await restoreDailyAfterClosureRemoved(gone, left); }
+          catch(e){ console.error('Could not give the day\'s tasks back:', e); }
+        }
         drawHolidayClosuresList();
+        const msg = document.getElementById('holiday-msg');
+        if(msg && ok){
+          msg.style.color = 'var(--green)';
+          msg.textContent = restored ? `Closure removed — ${restored} daily task${restored===1?'':'s'} given back for ${gone.date}.`
+            : 'Closure removed.';
+        }
       };
     });
+  }
+  // Removing a closure for the day that is running now gives those people
+  // that day's daily tasks back. Adding the closure took them away, and
+  // nothing else would put them back: the 7am hand-out has long gone, and
+  // it stops adding new work at 9pm. Only the live day — an earlier day is
+  // already closed, so there is nothing left to hand out for it. Anyone a
+  // remaining closure still covers stays closed, and tasks they already have
+  // are never added twice (applyTargetDeltas checks what each task is).
+  async function restoreDailyAfterClosureRemoved(gone, remaining){
+    const { minutesOfDay } = nowMYParts();
+    const live = liveDailyDate(todayStr(), minutesOfDay);
+    if(!live || gone.date !== live) return 0;
+    const [workers, library, dismissed] = await Promise.all([getWorkers(), getRoleTemplates(), getDismissed()]);
+    const dismissedKeys = new Set((dismissed || []).map(d => d.workerId + '::' + d.templateId));
+    const stillClosed = w => (remaining || []).some(c => c.date === gone.date
+      && ((c.workerIds || []).includes(w.id) || (c.roles || []).includes(w.role)));
+    const wasClosed = w => (gone.workerIds || []).includes(w.id) || (gone.roles || []).includes(w.role);
+    const add = [];
+    workers.filter(w => wasClosed(w) && !stillClosed(w)).forEach(w => {
+      library.filter(t => t.workerId ? t.workerId === w.id : t.role === w.role).forEach(t => {
+        if(dismissedKeys.has(w.id + '::' + t.id)) return;
+        add.push({ id: uid(), workerId: w.id, title: t.title, titleMs: t.titleMs || '',
+          points: t.points, period: 'Daily', status: 'active', createdAt: gone.date, templateId: t.id,
+          isDaily: true, requiresPhoto: t.requiresPhoto !== false, reviewerId: t.reviewerId || null });
+      });
+    });
+    if(!add.length) return 0;
+    const skipped = [];
+    await applyTargetDeltas({ add, skipped });
+    return add.length - skipped.length;
   }
   async function drawDismissedList(workers){
     const el = document.getElementById('dismissed-list');
