@@ -772,7 +772,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-11-29d';
+  const APP_BUILD = '2026-11-29e';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -10232,7 +10232,6 @@
             <select id="hct-pick" style="flex:1;min-width:180px;"></select>
             <button type="button" class="btn btn-ghost btn-sm" id="hct-save">Save as new</button>
             <button type="button" class="btn btn-ghost btn-sm" id="hct-update" style="display:none;">Update</button>
-            <button type="button" class="btn btn-ghost btn-sm" id="hct-default" style="display:none;">Make default</button>
             <button type="button" class="btn btn-ghost btn-sm" id="hct-delete" style="display:none;color:var(--red);">Delete</button>
           </div>
           <div id="hct-msg" style="margin-top:6px;font-size:12px;"></div>
@@ -10464,13 +10463,12 @@
       const t = hcTemplates.find(x => x.id === id);
       holidayPicker = mountPeoplePicker(document.getElementById('holiday-picker'), 'hp', roles, workers,
         t ? { roles: t.roles || [], workerIds: t.workerIds || [] } : null);
-      ['hct-update','hct-default','hct-delete'].forEach(k => document.getElementById(k).style.display = t ? '' : 'none');
-      document.getElementById('hct-default').textContent = t && t.isDefault ? 'Default ✓' : 'Make default';
+      ['hct-update','hct-delete'].forEach(k => document.getElementById(k).style.display = t ? '' : 'none');
     }
     function drawTemplatePick(selectId){
       hctPick.innerHTML = `<option value="">— No template —</option>` + hcTemplates.slice()
-        .sort((a,b) => (b.isDefault?1:0) - (a.isDefault?1:0) || String(a.name).localeCompare(String(b.name)))
-        .map(t => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name)}${t.isDefault ? ' (default)' : ''}</option>`).join('');
+        .sort((a,b) => String(a.name).localeCompare(String(b.name)))
+        .map(t => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name)}</option>`).join('');
       hctPick.value = selectId || '';
       loadTemplate(hctPick.value);
     }
@@ -10480,16 +10478,16 @@
       return ok;
     }
     hcTemplates = await getList(K_CLOSURE_TEMPLATES);
-    const hcDefault = hcTemplates.find(t => t.isDefault);
-    drawTemplatePick(hcDefault ? hcDefault.id : '');
+    // The tab always opens on "No template"; pick one when you need it.
+    drawTemplatePick('');
     hctPick.onchange = () => { loadTemplate(hctPick.value); hctMsg('', true); };
     document.getElementById('hct-save').onclick = async () => {
       const v = holidayPicker.value();
       if(!v.roles.length && !v.workerIds.length) return hctMsg('Tick who is closed first, then save it.');
       const name = (prompt('Name this template, e.g. "Public holiday — all office"') || '').trim();
       if(!name) return;
-      const t = { id: uid(), name, roles: v.roles, workerIds: v.workerIds, isDefault: hcTemplates.length === 0 };
-      if(await saveTemplates(hcTemplates.concat([t]))){ drawTemplatePick(t.id); hctMsg(`Saved "${name}".` + (t.isDefault ? ' It is the default.' : ''), true); }
+      const t = { id: uid(), name, roles: v.roles, workerIds: v.workerIds };
+      if(await saveTemplates(hcTemplates.concat([t]))){ drawTemplatePick(t.id); hctMsg(`Saved "${name}".`, true); }
       else hctMsg('Could not save — try again.');
     };
     document.getElementById('hct-update').onclick = async () => {
@@ -10498,11 +10496,6 @@
       if(!v.roles.length && !v.workerIds.length) return hctMsg('Nobody is ticked — tick who is closed first.');
       const next = hcTemplates.map(t => t.id === id ? Object.assign({}, t, { roles: v.roles, workerIds: v.workerIds }) : t);
       if(await saveTemplates(next)){ drawTemplatePick(id); hctMsg('Template updated.', true); } else hctMsg('Could not save — try again.');
-    };
-    document.getElementById('hct-default').onclick = async () => {
-      const id = hctPick.value; if(!id) return;
-      const next = hcTemplates.map(t => Object.assign({}, t, { isDefault: t.id === id }));
-      if(await saveTemplates(next)){ drawTemplatePick(id); hctMsg('This template now loads when the page opens.', true); } else hctMsg('Could not save — try again.');
     };
     document.getElementById('hct-delete').onclick = async () => {
       const id = hctPick.value, t = hcTemplates.find(x => x.id === id);
