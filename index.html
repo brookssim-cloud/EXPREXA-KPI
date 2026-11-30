@@ -772,7 +772,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-11-29e';
+  const APP_BUILD = '2026-11-30a';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -2697,7 +2697,7 @@
   //                   back out again.
   //   skipDupCheck  – skip the identity check on `add`. Only for putting a
   //                   task back where it came from.
-  async function applyTargetDeltas({ removeIds = [], statusChanges = {}, fieldChanges = {}, add = [], skipped = null, workingOnly = false, skipDupCheck = false }){
+  async function applyTargetDeltas({ removeIds = [], statusChanges = {}, fieldChanges = {}, add = [], skipped = null, workingOnly = false, skipDupCheck = false, blockedFails = null }){
     const ref = db.collection('appdata').doc(K_TARGETS);
     cacheDrop(K_TARGETS);   // written below by transaction, not saveDoc
     const rm = new Set(removeIds);
@@ -2714,9 +2714,16 @@
         const here = new Set(current.map(t => t.id));
         missing = [].concat(removeIds, Object.keys(statusChanges), Object.keys(fieldChanges))
                     .filter(id => !here.has(id));
+        // An approved task is never turned into a failed one. The task
+        // hand-out reads the list, then the review queue; an approval landing
+        // between those two reads left it seeing an active task with nothing
+        // waiting, and it failed work that had just been approved and paid.
+        const blockedNow = [];
         const kept = current.filter(t => !rm.has(t.id)).map(t => {
           let out = t;
-          if(statusChanges[t.id]) out = { ...out, ...statusChanges[t.id] };
+          if(statusChanges[t.id] && statusChanges[t.id].status === 'failed' && t.status === 'achieved'){
+            blockedNow.push(t.id);
+          } else if(statusChanges[t.id]) out = { ...out, ...statusChanges[t.id] };
           if(fieldChanges[t.id]) out = { ...out, ...fieldChanges[t.id] };
           return out;
         });
@@ -2746,6 +2753,7 @@
           kept.push(t);
         });
         if(skipped){ skipped.length = 0; skippedNow.forEach(id => skipped.push(id)); }
+        if(blockedFails){ blockedFails.length = 0; blockedNow.forEach(id => blockedFails.push(id)); }
         tx.set(ref, { value: kept });
       });
       cacheDrop(K_TARGETS);
@@ -3233,6 +3241,43 @@
   // ledger in the background, so any drift — however it got in — is gone by
   // the next morning instead of building up.
   let _totalsHealChecked = false;
+  // Repairs tasks that show "Failed" although their submission was approved
+  // (the race fixed in applyTargetDeltas). An approved submission means the
+  // points were already paid — approveTarget only marks the submission after
+  // the ledger write succeeds — so this only puts the status right and clears
+  // the fail record. No points are added. Once per tab, on admin open.
+  let _failedApprovedHealed = false;
+  async function healFailedButApproved(){
+    if(_failedApprovedHealed) return 0;
+    _failedApprovedHealed = true;
+    try{
+      const targets = await getListStrict(K_TARGETS);
+      const suspects = targets.filter(t => t.status === 'failed' && !t.isAfterHours);
+      if(!suspects.length) return 0;
+      const fix = {};
+      for(const t of suspects){
+        const snap = await db.collection(SUBS_COLLECTION).where('targetId', '==', t.id).get();
+        const subs = snap.docs.map(d => d.data()).filter(x => x && x.submittedAt)
+          .sort((a,b) => String(b.submittedAt).localeCompare(String(a.submittedAt)));
+        const approved = subs.find(x => x.status === 'approved');
+        if(approved){
+          const on = String(approved.reviewedAt || approved.submittedAt || '').slice(0, 10) || todayStr();
+          fix[t.id] = { status: 'achieved', achievedAt: on, failedAt: null, failKind: null };
+        }
+      }
+      const ids = Object.keys(fix);
+      if(!ids.length) return 0;
+      await applyTargetDeltas({ statusChanges: fix });
+      const fails = await getFails();
+      const kept = fails.filter(f => !fix[f.targetId]);
+      if(kept.length !== fails.length){
+        await setFailsAndCounts(kept);
+        await recomputeAndPublishScores();
+      }
+      adminLog('Repaired approved tasks shown as failed', ids.length + ' task(s)', 'review');
+      return ids.length;
+    }catch(e){ console.error('Approved-but-failed repair skipped:', e); return 0; }
+  }
   async function healTotalsDaily(){
     if(_totalsHealChecked) return;
     _totalsHealChecked = true;
@@ -5133,7 +5178,13 @@
 
     // Merge rather than overwrite, so anything approved while this was running
     // survives.
-    if(targetsChanged) await applyTargetDeltas({ removeIds: dRemove, statusChanges: dStatus, add: dAdd });
+    const _blockedFails = [];
+    if(targetsChanged) await applyTargetDeltas({ removeIds: dRemove, statusChanges: dStatus, add: dAdd, blockedFails: _blockedFails });
+    // Approved while this was running: not a miss, so no fail record either.
+    if(_blockedFails.length){
+      const _b = new Set(_blockedFails);
+      for(let i = newFails.length - 1; i >= 0; i--) if(_b.has(newFails[i].targetId)) newFails.splice(i, 1);
+    }
     // After the day's changes have settled, not before: the sweep reads the
     // working document again and should see the finished article.
     if(_sweep) await runTargetHousekeeping();
@@ -8134,6 +8185,7 @@
     wireBuildTag();
     fillDayTop('admin-daytop', null);
     healTotalsDaily();
+    healFailedButApproved();
     // Signing out is now a tap on your own name rather than a separate
     // word, which is how the forwarding board does it — so it asks first.
     const soEl = document.getElementById('admin-signout');
