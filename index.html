@@ -772,7 +772,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-01a';
+  const APP_BUILD = '2026-12-01b';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -9146,6 +9146,17 @@
         <div class="help" style="margin-top:-6px;">What shows in the top bar and against the reviews you make.</div>
         <button class="btn btn-ghost btn-sm" id="ac-ownersave" style="margin-top:8px;">Save name</button>
         <div id="ac-ownermsg" style="margin-top:8px;font-size:12px;"></div>
+        <div style="margin-top:14px;padding-top:12px;border-top:1px solid var(--line);">
+          <div style="font-weight:600;font-size:13.5px;margin-bottom:8px;">Change your password</div>
+          <div class="field"><label>Current password</label>
+            <input type="password" id="ac-op-old" placeholder="Your password now"></div>
+          <div class="field"><label>New password</label>
+            <input type="password" id="ac-op-new" placeholder="At least 6 characters"></div>
+          <div class="field"><label>Confirm new password</label>
+            <input type="password" id="ac-op-new2" placeholder="Type it again"></div>
+          <button class="btn btn-primary btn-sm" id="ac-op-save">Change password</button>
+          <div id="ac-op-msg" style="margin-top:8px;font-size:12px;"></div>
+        </div>
       </div>
 
       <div class="card" style="margin-bottom:14px;">
@@ -9259,6 +9270,33 @@
         drawLog();
       };
     });
+
+    document.getElementById('ac-op-save').onclick = async function(){
+      const oldP = document.getElementById('ac-op-old').value;
+      const p1 = document.getElementById('ac-op-new').value;
+      const p2 = document.getElementById('ac-op-new2').value;
+      const msg = document.getElementById('ac-op-msg');
+      const fail = t => { msg.style.color = 'var(--red)'; msg.textContent = t; };
+      if(p1.length < 6) return fail('New password must be at least 6 characters.');
+      if(p1 !== p2) return fail("New passwords don't match.");
+      this.disabled = true; this.textContent = 'Saving…';
+      const fresh = await getSettings();
+      const done = t => { this.disabled = false; this.textContent = 'Change password'; if(t) fail(t); };
+      if(await sha256Hex(oldP) !== fresh.adminPasswordHash) return done('Current password is wrong.');
+      const hash = await sha256Hex(p1);
+      // The password is also the username, so it may not match any other
+      // account's — that person's logins would land on the owner account.
+      if(adminList(fresh).some(a => a && a.passHash === hash))
+        return done('That password is already used by another admin account. Pick a different one.');
+      const ok = await setSettings({ ...fresh, adminPasswordHash: hash });
+      done();
+      if(ok){
+        adminLog('Changed the owner password', '');
+        ['ac-op-old','ac-op-new','ac-op-new2'].forEach(id => { document.getElementById(id).value = ''; });
+        msg.style.color = 'var(--green)';
+        msg.textContent = 'Password changed. Use the new one next time you log in.';
+      } else fail('Could not save — try again.');
+    };
 
     document.getElementById('ac-ownersave').onclick = async function(){
       const name = document.getElementById('ac-ownername').value.trim();
