@@ -772,7 +772,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-11-30a';
+  const APP_BUILD = '2026-12-01a';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -1523,6 +1523,20 @@
   let CURRENT_ADMIN = null;   // { id, name, isOwner } once signed in
 
   const adminList = s => Array.isArray(s && s.admins) ? s.admins : [];
+  // Tabs an account may open. An account with no list is a full admin —
+  // every account made before this existed stays exactly as it was. The
+  // owner always sees everything.
+  const ADMIN_TABS = [
+    ['leaderboard','Leaderboard'], ['workers','Workers'], ['targets','Targets'],
+    ['sidequests','Challenger Tasks'], ['review','Review'], ['log','Log'],
+    ['rewards','Rewards'], ['badges','Badges'], ['scores','Scores'],
+    ['seasons','Seasons'], ['hell','Hell Mode'] ];
+  const tabsOf = a => (a && Array.isArray(a.tabs) && a.tabs.length) ? a.tabs.slice() : null;
+  function adminMayOpen(view){
+    if(!CURRENT_ADMIN || CURRENT_ADMIN.isOwner) return true;
+    return !CURRENT_ADMIN.tabs || CURRENT_ADMIN.tabs.indexOf(view) > -1;
+  }
+  const adminIsLimited = () => !!(CURRENT_ADMIN && !CURRENT_ADMIN.isOwner && CURRENT_ADMIN.tabs);
   // Who may post reminders and open the wall display. Off for a new
   // account, so adding an admin never quietly hands them the office screen.
   // The owner always has it — otherwise nobody could grant it to anyone.
@@ -1547,7 +1561,7 @@
   function adminForHash(settings, hash){
     if(hash && hash === settings.adminPasswordHash) return asOwner(settings);
     const hit = adminList(settings).find(a => a && !a.disabled && a.passHash && a.passHash === hash);
-    return hit ? { id: hit.id, name: hit.name || 'Admin', isOwner: false } : null;
+    return hit ? { id: hit.id, name: hit.name || 'Admin', isOwner: false, tabs: tabsOf(hit) } : null;
   }
   // Who is signed in, across a reload. '1' is the key written before
   // accounts existed and means the owner.
@@ -1562,7 +1576,7 @@
     const hit = adminList(settings).find(a => a && a.id === raw && !a.disabled);
     // An account deleted or disabled while its holder was signed in loses
     // access at the next load, rather than lingering with full powers.
-    return hit ? { id: hit.id, name: hit.name || 'Admin', isOwner: false } : null;
+    return hit ? { id: hit.id, name: hit.name || 'Admin', isOwner: false, tabs: tabsOf(hit) } : null;
   }
   function signInAdmin(who){
     CURRENT_ADMIN = who;
@@ -8123,6 +8137,8 @@
       return;
     }
 
+    // A limited account opens on the first tab it is allowed.
+    const FIRST_VIEW = (ADMIN_TABS.find(([v]) => adminMayOpen(v)) || ['leaderboard'])[0];
     // Daily-task generation used to run HERE, before a single pixel of the
     // admin app was drawn, and the whole login was wrapped in a 25-second
     // limit. It is the heaviest thing the app does — eight strict reads, a
@@ -8146,17 +8162,10 @@
           </div>
         </div>
         <div class="tabs">
-          <div class="tab active" data-view="leaderboard">Leaderboard</div>
-          <div class="tab" data-view="workers">Workers</div>
-          <div class="tab" data-view="targets">Targets</div>
-          <div class="tab" data-view="sidequests">Challenger Tasks</div>
-          <div class="tab" data-view="review">Review<span class="dot" id="review-dot" style="display:none;"></span></div>
-          <div class="tab" data-view="log">Log</div>
-          <div class="tab" data-view="rewards">Rewards</div>
-          <div class="tab" data-view="badges">Badges</div>
-          <div class="tab" data-view="scores">Scores</div>
-          <div class="tab" data-view="seasons">Seasons<span class="dot" id="season-dot" style="display:none;"></span></div>
-          <div class="tab" data-view="hell" style="color:var(--red);">Hell Mode</div>
+          ${ADMIN_TABS.filter(([v]) => adminMayOpen(v)).map(([v, label]) =>
+            `<div class="tab${v === FIRST_VIEW ? ' active' : ''}" data-view="${v}"${v === 'hell' ? ' style="color:var(--red);"' : ''}>${label}${
+              v === 'review' ? '<span class="dot" id="review-dot" style="display:none;"></span>'
+              : v === 'seasons' ? '<span class="dot" id="season-dot" style="display:none;"></span>' : ''}</div>`).join('')}
           ${ADMIN_CAN_BOARD ? '<div class="tab" data-view="reminders">Reminders</div>' : ''}
           ${CURRENT_ADMIN.isOwner ? '<div class="tab" data-view="access">Access</div>' : ''}
         </div>
@@ -8165,7 +8174,7 @@
           font-size:12px;font-weight:600;"></div>
         <div id="admin-daytop" style="margin:10px 0 0;"></div>
         <div class="content">
-          <div class="view active" id="view-leaderboard"></div>
+          <div class="view" id="view-leaderboard"></div>
           <div class="view" id="view-workers"></div>
           <div class="view" id="view-targets"></div>
           <div class="view" id="view-sidequests"></div>
@@ -8183,7 +8192,9 @@
       </div>
     `;
     wireBuildTag();
+    { const fv = document.getElementById('view-' + FIRST_VIEW); if(fv) fv.classList.add('active'); }
     fillDayTop('admin-daytop', null);
+    if(FIRST_VIEW !== 'leaderboard'){ const dt = document.getElementById('admin-daytop'); if(dt) dt.style.display = 'none'; }
     healTotalsDaily();
     healFailedButApproved();
     // Signing out is now a tap on your own name rather than a separate
@@ -8224,7 +8235,7 @@
     // Started before the leaderboard rather than after it, so the two load
     // over each other instead of end to end. Nothing is awaited here.
     runDailyGeneration();
-    await renderLeaderboard();
+    await renderView(FIRST_VIEW);
     await updateReviewDot();
     updateSeasonDot();
   }
@@ -8283,6 +8294,8 @@
   }
 
   function renderView(name){
+    // A tab the account may not open is never drawn, however it was asked for.
+    if(name !== 'reminders' && name !== 'access' && !adminMayOpen(name)) return;
     if(name==='leaderboard') renderLeaderboard();
     if(name==='workers') renderWorkers();
     if(name==='targets') renderTargets();
@@ -9086,6 +9099,16 @@
     const headless = workers.filter(w => !(w.reportsTo && headIds.has(w.reportsTo)));
     const carrying = id => headless.filter(w => (w.approverAdminId || '') === (id === OWNER_ID ? OWNER_ID : id)).length;
 
+    // Tick boxes for the tabs an account may open. Ticking every one is the
+    // same as a full admin, and is saved as one.
+    const tabPicker = (pfx, chosen) => `<div style="display:flex;flex-wrap:wrap;gap:6px 14px;margin:6px 0 4px;">${
+      ADMIN_TABS.map(([v, label]) => `<label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
+        <input type="checkbox" class="${pfx}-tab" value="${v}" ${chosen.indexOf(v) > -1 ? 'checked' : ''}
+          style="width:15px;height:15px;accent-color:var(--ink);margin:0;">${label}</label>`).join('')}</div>`;
+    const pickedTabs = pfx => {
+      const v = Array.from(document.querySelectorAll('.' + pfx + '-tab:checked')).map(x => x.value);
+      return v.length === ADMIN_TABS.length ? null : v;
+    };
     const row = (a) => {
       const disabled = !!a.disabled;
       const board = !!a.canBoard;
@@ -9095,13 +9118,16 @@
             <div style="font-weight:600;">${escapeHtml(a.name || 'Admin')}${
               disabled ? ' <span style="color:var(--red);font-size:11px;font-weight:500;">disabled</span>' : ''}</div>
             <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">
-              Full admin${a.createdAt ? ' &middot; added ' + escapeHtml(String(a.createdAt).slice(0,10)) : ''}
+              ${tabsOf(a)
+                ? '<span style="color:var(--amber-dark);font-weight:600;">Only: ' + escapeHtml(tabsOf(a).map(v => (ADMIN_TABS.find(x => x[0] === v) || [v, v])[1]).join(', ')) + '</span>'
+                : 'Full admin'}${a.createdAt ? ' &middot; added ' + escapeHtml(String(a.createdAt).slice(0,10)) : ''}
               &middot; approves ${carrying(a.id)} ${carrying(a.id)===1?'person':'people'}
               &middot; wall display ${board
                 ? '<span style="color:var(--green);font-weight:600;">allowed</span>'
                 : '<span style="color:var(--muted);">not allowed</span>'}</div>
           </div>
           <div style="display:flex;gap:6px;flex-shrink:0;flex-wrap:wrap;justify-content:flex-end;">
+            <button class="btn btn-ghost btn-sm" data-ac-tabs="${a.id}">Tabs</button>
             <button class="btn btn-ghost btn-sm" data-ac-board="${a.id}">${board?'Remove wall display':'Allow wall display'}</button>
             <button class="btn btn-ghost btn-sm" data-ac-toggle="${a.id}">${disabled?'Enable':'Disable'}</button>
             <button class="btn btn-ghost btn-sm" data-ac-pass="${a.id}" style="color:var(--ink);">Password</button>
@@ -9125,8 +9151,8 @@
       <div class="card" style="margin-bottom:14px;">
         <h3>Admin accounts (${subs.length})</h3>
         <div class="help" style="margin-bottom:10px;">
-          Each one is a full admin with its own password — same tabs, same powers,
-          except this one. There is no username: whoever types that password is
+          Each one has its own password. A full admin sees the same tabs as you,
+          except this one; a limited account sees only the tabs you tick. There is no username: whoever types that password is
           that person, so two accounts can never share a password.
         </div>
         ${subs.length ? subs.map(row).join('') : '<div class="empty">No sub-accounts yet.</div>'}
@@ -9140,6 +9166,14 @@
           <input type="password" id="ac-pass" placeholder="At least 6 characters"></div>
         <div class="field"><label>Confirm password</label>
           <input type="password" id="ac-pass2" placeholder="Type it again"></div>
+        <div class="field"><label>What they can open</label>
+          <select id="ac-scope">
+            <option value="full">Full admin — every tab</option>
+            <option value="rewards">Leaderboard + Rewards only — for handling reward claims</option>
+            <option value="custom">Choose tabs…</option>
+          </select>
+          <div id="ac-tabs-box" style="display:none;">${tabPicker('acn', ['leaderboard', 'rewards'])}</div>
+        </div>
         <button class="btn btn-primary btn-sm" id="ac-add">Create account</button>
         <div id="ac-msg" style="margin-top:8px;font-size:12px;"></div>
       </div>
@@ -9251,6 +9285,9 @@
       if(!name) return fail('Give the account a name.');
       if(p1.length < 6) return fail('Password must be at least 6 characters.');
       if(p1 !== p2) return fail("Passwords don't match.");
+      const scope = document.getElementById('ac-scope').value;
+      const tabs = scope === 'full' ? null : scope === 'rewards' ? ['leaderboard', 'rewards'] : pickedTabs('acn');
+      if(tabs && !tabs.length) return fail('Tick at least one tab.');
       this.disabled = true; this.textContent = 'Creating…';
       const hash = await sha256Hex(p1);
       // Read settings again rather than trusting the copy this screen was
@@ -9264,13 +9301,52 @@
         this.disabled = false; this.textContent = 'Create account';
         return fail('That password is already in use by another account. Pick a different one.');
       }
-      const next = existing.concat([{ id: uid(), name, passHash: hash,
-        createdAt: new Date().toISOString(), disabled: false }]);
+      const next = existing.concat([Object.assign({ id: uid(), name, passHash: hash,
+        createdAt: new Date().toISOString(), disabled: false }, tabs ? { tabs } : {})]);
       const ok = await setSettings({ ...fresh, admins: next });
       this.disabled = false; this.textContent = 'Create account';
-      if(ok){ adminLog('Created an admin account', name); renderAccess(); }
+      if(ok){ adminLog('Created an admin account', name + (tabs ? ' (only: ' + tabs.join(', ') + ')' : '')); renderAccess(); }
       else fail('Could not save — try again.');
     };
+
+    document.getElementById('ac-scope').onchange = function(){
+      document.getElementById('ac-tabs-box').style.display = this.value === 'custom' ? '' : 'none';
+    };
+    el.querySelectorAll('[data-ac-tabs]').forEach(btn=>{
+      btn.onclick = ()=>{
+        const id = btn.dataset.acTabs;
+        const slot = document.getElementById('ac-slot-' + id);
+        if(!slot) return;
+        if(slot.dataset.open === 'tabs'){ slot.innerHTML = ''; slot.dataset.open = ''; return; }
+        const a = subs.find(x => x && x.id === id) || {};
+        slot.dataset.open = 'tabs';
+        slot.innerHTML = `
+          <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line);">
+            <div style="font-size:12px;color:var(--muted);">Tabs this account can open. Tick them all for a full admin.
+              The Access tab is always the owner's only.</div>
+            ${tabPicker('act-' + id, tabsOf(a) || ADMIN_TABS.map(x => x[0]))}
+            <button class="btn btn-primary btn-sm" id="act-save-${id}" style="margin-top:6px;">Save tabs</button>
+            <div id="act-msg-${id}" style="margin-top:8px;font-size:12px;"></div>
+          </div>`;
+        document.getElementById('act-save-' + id).onclick = async function(){
+          const tabs = pickedTabs('act-' + id);
+          const msg = document.getElementById('act-msg-' + id);
+          if(tabs && !tabs.length){ msg.style.color = 'var(--red)'; msg.textContent = 'Tick at least one tab.'; return; }
+          this.disabled = true; this.textContent = 'Saving…';
+          const fresh = await getSettings();
+          const next = adminList(fresh).map(x => {
+            if(!x || x.id !== id) return x;
+            const y = { ...x }; if(tabs) y.tabs = tabs; else delete y.tabs; return y;
+          });
+          const ok = await setSettings({ ...fresh, admins: next });
+          if(ok){
+            adminLog('Changed which tabs an admin can open', (a.name || id) + ': ' + (tabs ? tabs.join(', ') : 'all tabs'));
+            renderAccess();
+          } else { this.disabled = false; this.textContent = 'Save tabs';
+            msg.style.color = 'var(--red)'; msg.textContent = 'Could not save — try again.'; }
+        };
+      };
+    });
 
     el.querySelectorAll('[data-ac-toggle]').forEach(btn=>{
       btn.onclick = async ()=>{
@@ -9332,7 +9408,8 @@
         const id = btn.dataset.acPass;
         const slot = document.getElementById('ac-slot-' + id);
         if(!slot) return;
-        if(slot.innerHTML){ slot.innerHTML = ''; return; }
+        if(slot.innerHTML && slot.dataset.open !== 'tabs'){ slot.innerHTML = ''; return; }
+        slot.dataset.open = 'pass';
         slot.innerHTML = `
           <div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--line);">
             <div class="field" style="margin-bottom:8px;"><label>New password</label>
@@ -10405,6 +10482,31 @@
         `}
       </div>
 
+      <div class="card">
+        <div class="eyebrow" style="margin-bottom:6px;">Task failed by mistake?</div>
+        <div class="help">If a submission never went through and the deadline passed before anyone noticed, bring the task back. The fail record is cleared and the task reopens with a fresh deadline — a daily until 5am tomorrow morning, a weekly by Sunday, a challenger task for another 24 hours. Points are not touched.</div>
+        <button class="btn btn-ghost btn-block" id="r-revive-load">Show failed tasks</button>
+        <div id="r-revive-box" style="margin-top:10px;"></div>
+      </div>
+      <div class="card">
+        <div class="eyebrow" style="margin-bottom:6px;">Give someone a one-off task</div>
+        <div class="help">A single task for one worker, outside the daily templates — a make-up for something that went wrong, or a one-off job. It appears on their list as a make-up task, open until 5am the next morning, and does not repeat.</div>
+        <div class="field">
+          <label>Worker</label>
+          <select id="r-oneoff-worker">${workers.map(w=>`<option value="${w.id}">${escapeHtml(w.name)}</option>`).join('')}</select>
+        </div>
+        <div class="row2">
+          <div class="field"><label>Task</label><input type="text" id="r-oneoff-title" placeholder="e.g. Scan parcels"></div>
+          <div class="field"><label>Points</label><input type="number" id="r-oneoff-points" placeholder="e.g. 10" min="1"></div>
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:14px;cursor:pointer;">
+          <input type="checkbox" id="r-oneoff-photo" checked style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
+          Requires a proof photo on submission
+        </label>
+        <button class="btn btn-amber btn-block" id="r-oneoff-add">Add one-off task</button>
+        <div id="r-oneoff-msg" style="margin-top:8px;font-size:12.5px;"></div>
+      </div>
+
       <div class="toprow" id="t-head" style="cursor:pointer;">
         <h2>By worker</h2>
         <span id="t-toggle" class="btn btn-ghost btn-sm" style="padding:5px 11px;">Show</span>
@@ -10415,6 +10517,7 @@
       </div>
     `;
 
+    wireTaskRescue();
     document.getElementById('rt-scope').onchange = function(){
       const byWorker = this.value === 'worker';
       document.getElementById('rt-role-field').style.display = byWorker ? 'none' : '';
@@ -13717,82 +13820,9 @@
     });
   }
 
-  // ---- Rewards ----
-  async function renderRewards(){
-    const el = document.getElementById('view-rewards');
-    const workers = await getAllWorkers();
-    if(workers.length===0){ el.innerHTML = `<div class="card"><div class="empty">Add workers first to manage their points and redemptions.</div></div>`; return; }
-    const catalog = await getCatalog();
-    const ahSettings = await getSettings();
-    el.innerHTML = `
-      <div class="card">
-        <h3>Problem solver</h3>
-        <div class="help">What a worker earns for each problem they sorted out, once an admin approves it.
-          These points go towards rewards only — they never change anyone's performance score.
-          The cap counts approved and waiting entries together, and resets each Monday.</div>
-        <div class="row2">
-          <div class="field"><label>Points per entry</label>
-            <input type="number" id="ah-pts" min="1" value="${ahPoints(ahSettings)}"></div>
-          <div class="field"><label>Most per week</label>
-            <input type="number" id="ah-cap" min="1" value="${ahCap(ahSettings)}"></div>
-        </div>
-        <button class="btn btn-primary btn-block" id="ah-save">Save</button>
-        <div id="ah-set-msg" style="margin-top:8px;font-size:12.5px;"></div>
-      </div>
-      <div class="card">
-        <h3>Reward catalog</h3>
-        <div class="help">Set up rewards in advance — workers will see this list on their portal so they know what to aim for.</div>
-        <div class="row2">
-          <div class="field"><label>Reward name</label><input type="text" id="c-name" placeholder="e.g. RM50 Touch 'n Go credit"></div>
-          <div class="field"><label>Points cost</label><input type="number" id="c-cost" placeholder="e.g. 100" min="1"></div>
-        </div>
-        <button class="btn btn-amber btn-block" id="c-add">Add to Catalog</button>
-        <div id="c-msg" style="margin-top:8px;font-size:12.5px;"></div>
-        <div id="c-list" style="margin-top:12px;"></div>
-      </div>
-      <div class="card">
-        <h3>Redeem points</h3>
-        <div class="help">Record when a worker exchanges points for a real prize or bonus. This deducts from their balance.</div>
-        <div class="field"><label>Worker</label><select id="r-worker"><option value="">— choose worker —</option>${workers.filter(w => !w.disabled).map(w=>`<option value="${w.id}">${escapeHtml(w.name)}</option>`).join('')}</select></div>
-        ${catalog.length>0 ? `<div class="field"><label>Quick-pick from catalog</label><select id="r-quickpick"><option value="">— choose a reward —</option>${catalog.map(c=>`<option value="${c.id}" data-name="${escapeHtml(c.name)}" data-cost="${c.pointsCost}">${escapeHtml(c.name)} (${c.pointsCost} pts)</option>`).join('')}</select></div>` : ''}
-        <div class="row2">
-          <div class="field"><label>Prize / bonus</label><input type="text" id="r-prize" placeholder="e.g. RM50 voucher"></div>
-          <div class="field"><label>Points cost</label><input type="number" id="r-cost" placeholder="e.g. 100" min="1"></div>
-        </div>
-        <button class="btn btn-primary btn-block" id="r-redeem">Record Redemption</button>
-        <div id="r-msg" style="margin-top:8px;font-size:12.5px;"></div>
-      </div>
-      <div class="toprow"><h2>Reward redemptions</h2></div>
-      <div id="r-redeemed"></div>
-      <div class="toprow"><h2>Points ledger</h2></div>
-      <select class="select-worker" id="r-filter"><option value="">— choose a worker to see their ledger —</option><option value="all">All workers</option>${workers.map(w=>`<option value="${w.id}">${escapeHtml(w.name)}${w.disabled ? ' (disabled)' : ''}</option>`).join('')}</select>
-      <div id="r-list"></div>
-      <div class="card" style="margin-top:14px;">
-        <div class="eyebrow" style="margin-bottom:6px;">Task failed by mistake?</div>
-        <div class="help">If a submission never went through and the deadline passed before anyone noticed, bring the task back. The fail record is cleared and the task reopens with a fresh deadline — a daily until 5am tomorrow morning, a weekly by Sunday, a challenger task for another 24 hours. Points are not touched.</div>
-        <button class="btn btn-ghost btn-block" id="r-revive-load">Show failed tasks</button>
-        <div id="r-revive-box" style="margin-top:10px;"></div>
-      </div>
-      <div class="card" style="margin-top:14px;">
-        <div class="eyebrow" style="margin-bottom:6px;">Give someone a one-off task</div>
-        <div class="help">A single task for one worker, outside the daily templates — a make-up for something that went wrong, or a one-off job. It appears on their list as a make-up task, open until 5am the next morning, and does not repeat.</div>
-        <div class="field">
-          <label>Worker</label>
-          <select id="r-oneoff-worker">${workers.map(w=>`<option value="${w.id}">${escapeHtml(w.name)}</option>`).join('')}</select>
-        </div>
-        <div class="row2">
-          <div class="field"><label>Task</label><input type="text" id="r-oneoff-title" placeholder="e.g. Scan parcels"></div>
-          <div class="field"><label>Points</label><input type="number" id="r-oneoff-points" placeholder="e.g. 10" min="1"></div>
-        </div>
-        <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:14px;cursor:pointer;">
-          <input type="checkbox" id="r-oneoff-photo" checked style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
-          Requires a proof photo on submission
-        </label>
-        <button class="btn btn-amber btn-block" id="r-oneoff-add">Add one-off task</button>
-        <div id="r-oneoff-msg" style="margin-top:8px;font-size:12.5px;"></div>
-      </div>
-    `;
-
+  // "Task failed by mistake?" and "Give someone a one-off task". They live
+  // on the Targets tab, just above By worker; the markup is drawn there.
+  function wireTaskRescue(){
     document.getElementById('r-oneoff-add').onclick = async function(){
       const msg = document.getElementById('r-oneoff-msg');
       const workerId = document.getElementById('r-oneoff-worker').value;
@@ -13888,7 +13918,62 @@
       }
       this.disabled = false; this.textContent = 'Refresh list';
     };
-    document.getElementById('ah-save').onclick = async function(){
+  }
+
+  // ---- Rewards ----
+  async function renderRewards(){
+    const el = document.getElementById('view-rewards');
+    const workers = await getAllWorkers();
+    if(workers.length===0){ el.innerHTML = `<div class="card"><div class="empty">Add workers first to manage their points and redemptions.</div></div>`; return; }
+    const catalog = await getCatalog();
+    const ahSettings = await getSettings();
+    const _lim = adminIsLimited();
+    el.innerHTML = `
+      ${_lim ? '' : `<div class="card">
+        <h3>Problem solver</h3>
+        <div class="help">What a worker earns for each problem they sorted out, once an admin approves it.
+          These points go towards rewards only — they never change anyone's performance score.
+          The cap counts approved and waiting entries together, and resets each Monday.</div>
+        <div class="row2">
+          <div class="field"><label>Points per entry</label>
+            <input type="number" id="ah-pts" min="1" value="${ahPoints(ahSettings)}"></div>
+          <div class="field"><label>Most per week</label>
+            <input type="number" id="ah-cap" min="1" value="${ahCap(ahSettings)}"></div>
+        </div>
+        <button class="btn btn-primary btn-block" id="ah-save">Save</button>
+        <div id="ah-set-msg" style="margin-top:8px;font-size:12.5px;"></div>
+      </div>
+      <div class="card">
+        <h3>Reward catalog</h3>
+        <div class="help">Set up rewards in advance — workers will see this list on their portal so they know what to aim for.</div>
+        <div class="row2">
+          <div class="field"><label>Reward name</label><input type="text" id="c-name" placeholder="e.g. RM50 Touch 'n Go credit"></div>
+          <div class="field"><label>Points cost</label><input type="number" id="c-cost" placeholder="e.g. 100" min="1"></div>
+        </div>
+        <button class="btn btn-amber btn-block" id="c-add">Add to Catalog</button>
+        <div id="c-msg" style="margin-top:8px;font-size:12.5px;"></div>
+        <div id="c-list" style="margin-top:12px;"></div>
+      </div>`}
+      <div class="card">
+        <h3>Redeem points</h3>
+        <div class="help">Record when a worker exchanges points for a real prize or bonus. This deducts from their balance.</div>
+        <div class="field"><label>Worker</label><select id="r-worker"><option value="">— choose worker —</option>${workers.filter(w => !w.disabled).map(w=>`<option value="${w.id}">${escapeHtml(w.name)}</option>`).join('')}</select></div>
+        ${catalog.length>0 ? `<div class="field"><label>Quick-pick from catalog</label><select id="r-quickpick"><option value="">— choose a reward —</option>${catalog.map(c=>`<option value="${c.id}" data-name="${escapeHtml(c.name)}" data-cost="${c.pointsCost}">${escapeHtml(c.name)} (${c.pointsCost} pts)</option>`).join('')}</select></div>` : ''}
+        <div class="row2">
+          <div class="field"><label>Prize / bonus</label><input type="text" id="r-prize" placeholder="e.g. RM50 voucher"></div>
+          <div class="field"><label>Points cost</label><input type="number" id="r-cost" placeholder="e.g. 100" min="1"></div>
+        </div>
+        <button class="btn btn-primary btn-block" id="r-redeem">Record Redemption</button>
+        <div id="r-msg" style="margin-top:8px;font-size:12.5px;"></div>
+      </div>
+      <div class="toprow"><h2>Reward redemptions</h2></div>
+      <div id="r-redeemed"></div>
+      <div class="toprow"><h2>Points ledger</h2></div>
+      <select class="select-worker" id="r-filter"><option value="">— choose a worker to see their ledger —</option><option value="all">All workers</option>${workers.map(w=>`<option value="${w.id}">${escapeHtml(w.name)}${w.disabled ? ' (disabled)' : ''}</option>`).join('')}</select>
+      <div id="r-list"></div>
+    `;
+
+    if(!_lim) document.getElementById('ah-save').onclick = async function(){
       const msg = document.getElementById('ah-set-msg');
       const pts = parseInt(document.getElementById('ah-pts').value, 10);
       const cap = parseInt(document.getElementById('ah-cap').value, 10);
@@ -13910,7 +13995,7 @@
         msg.textContent = 'Could not save — try again.';
       }
     };
-    document.getElementById('c-add').onclick = async function(){
+    if(!_lim) document.getElementById('c-add').onclick = async function(){
       const name = document.getElementById('c-name').value.trim();
       const cost = parseInt(document.getElementById('c-cost').value, 10);
       const msg = document.getElementById('c-msg');
@@ -13926,7 +14011,7 @@
         renderRewards();
       } else { msg.style.color='var(--red)'; msg.textContent='Could not save — try again.'; }
     };
-    drawCatalogList(catalog);
+    if(!_lim) drawCatalogList(catalog);
 
     const quickpick = document.getElementById('r-quickpick');
     if(quickpick){
