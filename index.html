@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-02a';
+  const APP_BUILD = '2026-12-02b';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -3798,10 +3798,12 @@
       // the next is 3rd), so a tie can put more than three names on it.
       const ranked = Object.keys(sum).filter(id => sum[id] > 0)
         .sort((a, b) => sum[b] - sum[a] || String(active.get(a).name).localeCompare(String(active.get(b).name)));
-      const podium = [];
+      // Every place is worked out from the one before it, so the places are
+      // kept for everyone ranked, not only the three shown.
+      const places = [], podium = [];
       ranked.forEach((id, i) => {
-        const place = i && sum[id] === sum[ranked[i-1]] ? podium[i-1].place : i + 1;
-        if(place <= 3) podium.push({ workerId: id, name: active.get(id).name || '', points: sum[id], place });
+        places[i] = i && sum[id] === sum[ranked[i-1]] ? places[i-1] : i + 1;
+        if(places[i] <= 3) podium.push({ workerId: id, name: active.get(id).name || '', points: sum[id], place: places[i] });
       });
       const out = { v: 3, date: yday, top, podium, builtAt: new Date().toISOString() };
       try{ await saveDoc(K_DAY_TOP, out); }catch(e){ cachePut(K_DAY_TOP, out); }
