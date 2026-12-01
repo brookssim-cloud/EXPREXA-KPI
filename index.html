@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-01j';
+  const APP_BUILD = '2026-12-02a';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -3774,12 +3774,12 @@
   async function getDayTop(){
     const yday = addDaysMY(todayStr(), -1);
     const hit = cacheGet(K_DAY_TOP);
-    if(hit && hit.date === yday && hit.v === 2) return hit;
+    if(hit && hit.date === yday && hit.v === 3) return hit;
     try{
       const doc = await db.collection('appdata').doc(K_DAY_TOP).get();
       const v = doc.exists ? doc.data().value : null;
-      // v:2 = counted by submission time. Anything older is worked out again.
-      if(v && v.date === yday && v.v === 2 && !(v.top && v.top.length && await dayTopWiped())){ cachePut(K_DAY_TOP, v); return v; }
+      // v:3 = counted by submission time, with the top three. Anything older is worked out again.
+      if(v && v.date === yday && v.v === 3 && !(v.top && v.top.length && await dayTopWiped())){ cachePut(K_DAY_TOP, v); return v; }
       const m = yday.slice(0, 7);
       const live = await getListStrict(K_LEDGER);
       const past = m === monthNow() ? [] : await getListStrict(ledgerDocFor(m));
@@ -3794,7 +3794,16 @@
       const best = Math.max(0, ...Object.values(sum));
       const top = best > 0 ? Object.keys(sum).filter(id => sum[id] === best)
         .map(id => ({ workerId: id, name: active.get(id).name || '', points: best })) : [];
-      const out = { v: 2, date: yday, top, builtAt: new Date().toISOString() };
+      // Places 1 to 3. Equal points share a place (two on 200 are both 1st,
+      // the next is 3rd), so a tie can put more than three names on it.
+      const ranked = Object.keys(sum).filter(id => sum[id] > 0)
+        .sort((a, b) => sum[b] - sum[a] || String(active.get(a).name).localeCompare(String(active.get(b).name)));
+      const podium = [];
+      ranked.forEach((id, i) => {
+        const place = i && sum[id] === sum[ranked[i-1]] ? podium[i-1].place : i + 1;
+        if(place <= 3) podium.push({ workerId: id, name: active.get(id).name || '', points: sum[id], place });
+      });
+      const out = { v: 3, date: yday, top, podium, builtAt: new Date().toISOString() };
       try{ await saveDoc(K_DAY_TOP, out); }catch(e){ cachePut(K_DAY_TOP, out); }
       return out;
     }catch(e){
@@ -3804,24 +3813,34 @@
   }
   function dayTopHtml(dt, meId){
     if(!dt || !dt.top || !dt.top.length) return '';
-    const names = dt.top.map(t => escapeHtml(t.name)).join(' &amp; ');
-    const pts = dt.top[0].points;
-    const isMe = meId && dt.top.some(t => t.workerId === meId);
+    const rows = (dt.podium && dt.podium.length) ? dt.podium
+      : dt.top.map(t => Object.assign({ place: 1 }, t));
+    const medal = ['🥇','🥈','🥉'];
+    const meRow = meId ? rows.find(r => r.workerId === meId) : null;
     const d = new Date(dt.date + 'T12:00:00Z').toLocaleDateString('en-GB', { day:'numeric', month:'short', timeZone:'UTC' });
-    return `<div class="day-top" style="display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:12px;
+    return `<div class="day-top" style="padding:12px 14px;border-radius:12px;
         background:linear-gradient(135deg,#FFF6DB,#FFE9B8);border:1.5px solid #E8B44A;">
-        <div style="font-size:34px;line-height:1;">🏅</div>
-        <div style="flex:1;min-width:0;">
-          <div style="font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#9A6B12;">
-            Yesterday's top earner &middot; ${d}</div>
-          <div style="font-size:10.5px;color:#9A6B12;margin-bottom:3px;">Mata tertinggi semalam</div>
-          <div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:17px;color:var(--ink);">${names}</div>
-          ${isMe ? `<div style="font-size:12px;font-weight:600;color:#1E7A46;margin-top:2px;">That's you! Well done 🎉 &middot; Itu anda! Syabas</div>` : ''}
+        <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:8px;">
+          <div>
+            <div style="font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#9A6B12;">
+              Yesterday's top earners &middot; ${d}</div>
+            <div style="font-size:10.5px;color:#9A6B12;">Mata tertinggi semalam</div>
+          </div>
+          <div style="font-size:22px;line-height:1;">🏆</div>
         </div>
-        <div style="text-align:right;white-space:nowrap;">
-          <div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:20px;color:#1E7A46;">+${pts}</div>
-          <div style="font-size:10.5px;color:#9A6B12;">pts / mata</div>
-        </div>
+        ${rows.map(r => {
+          const mine = meId && r.workerId === meId;
+          return `<div style="display:flex;align-items:center;gap:10px;padding:6px 8px;border-radius:9px;margin-top:4px;
+              background:${mine ? 'rgba(30,122,70,.12)' : 'rgba(255,255,255,.55)'};${mine ? 'outline:1.5px solid #1E7A46;' : ''}">
+            <div style="font-size:${r.place === 1 ? 24 : 20}px;line-height:1;width:26px;text-align:center;">${medal[r.place - 1] || ''}</div>
+            <div style="flex:1;min-width:0;font-family:'Space Grotesk',sans-serif;font-weight:700;
+              font-size:${r.place === 1 ? 16 : 14}px;color:var(--ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+              ${escapeHtml(r.name)}${mine ? ' <span style="font-size:11px;color:#1E7A46;">(you · anda)</span>' : ''}</div>
+            <div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:${r.place === 1 ? 17 : 14}px;color:#1E7A46;white-space:nowrap;">+${r.points}</div>
+          </div>`;
+        }).join('')}
+        ${meRow ? `<div style="font-size:12px;font-weight:600;color:#1E7A46;margin-top:8px;">
+          ${meRow.place === 1 ? "You're No. 1! Well done 🎉 · Anda No. 1! Syabas" : `You made the top 3 🎉 · Anda dalam 3 teratas`}</div>` : ''}
       </div>`;
   }
   async function fillDayTop(elId, meId){
@@ -4183,7 +4202,7 @@
       // alone they would keep showing last season's numbers after the wipe.
       await saveDoc(K_SCORE_RANKS, { byWorker:{}, total:0, period:'season', updatedAt: new Date().toISOString() });
       cacheDrop(K_DAY_TOP);
-      await saveDoc(K_DAY_TOP, { v: 2, date: addDaysMY(todayStr(), -1), top: [], builtAt: new Date().toISOString(), reset: true });
+      await saveDoc(K_DAY_TOP, { v: 3, date: addDaysMY(todayStr(), -1), top: [], podium: [], builtAt: new Date().toISOString(), reset: true });
 
       // Submissions and extra-work claims, with their photos.
       await wipeHistoryBefore(null);
