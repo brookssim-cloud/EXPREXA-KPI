@@ -129,9 +129,14 @@ function topSection(ledger, nameById, activeIds, day) {
   const rows = Object.entries(sum).filter(([, p]) => p > 0)
     .sort((a, b) => b[1] - a[1] || String(nameById[a[0]]).localeCompare(String(nameById[b[0]])));
   if (!rows.length) return '🏅 *Top earner*\nNo points earned yesterday.';
+  // Places 1 to 3, as in the app: equal points share a place, so two on
+  // 200 are both 🥇 and the next is 🥉.
   const medals = ['🥇', '🥈', '🥉'];
+  const places = [];
+  rows.forEach(([, p], i) => places.push(i && p === rows[i - 1][1] ? places[i - 1] : i + 1));
   return ['🏅 *Top earners*',
-    ...rows.slice(0, 3).map(([id, p], i) => `${medals[i]} ${nameById[id] || 'Unknown'} - ${p} pts`)].join('\n');
+    ...rows.filter((r, i) => places[i] <= 3)
+      .map(([id, p], i) => `${medals[places[i] - 1]} ${nameById[id] || 'Unknown'} - ${p} pts`)].join('\n');
 }
 
 // ---- Helpers ----
