@@ -772,7 +772,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-01f';
+  const APP_BUILD = '2026-12-01h';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -3753,6 +3753,20 @@
     cacheDrop(K_DAY_TOP);
     try{ await db.collection('appdata').doc(K_DAY_TOP).set({ value: { date:'stale' } }); }catch(e){}
   }
+  // A saved top earner from before a season reset: the totals have been
+  // emptied, so nobody has earned anything this season yet. One small read.
+  let _dayTopWiped = null;
+  async function dayTopWiped(){
+    if(_dayTopWiped !== null) return _dayTopWiped;
+    return (_dayTopWiped = await dayTopWipedRead());
+  }
+  async function dayTopWipedRead(){
+    try{
+      const d = await db.collection('appdata').doc(K_TOTALS).get();
+      const t = d.exists ? d.data().value : null;
+      return !!(t && t.byWorker && Object.keys(t.byWorker).length === 0 && !(Number(t.entryCount) > 0));
+    }catch(e){ return false; }
+  }
   async function getDayTop(){
     const yday = addDaysMY(todayStr(), -1);
     const hit = cacheGet(K_DAY_TOP);
@@ -3761,7 +3775,7 @@
       const doc = await db.collection('appdata').doc(K_DAY_TOP).get();
       const v = doc.exists ? doc.data().value : null;
       // v:2 = counted by submission time. Anything older is worked out again.
-      if(v && v.date === yday && v.v === 2){ cachePut(K_DAY_TOP, v); return v; }
+      if(v && v.date === yday && v.v === 2 && !(v.top && v.top.length && await dayTopWiped())){ cachePut(K_DAY_TOP, v); return v; }
       const m = yday.slice(0, 7);
       const live = await getListStrict(K_LEDGER);
       const past = m === monthNow() ? [] : await getListStrict(ledgerDocFor(m));
@@ -4160,6 +4174,12 @@
       // date limit, so last season's would keep pulling the new season's
       // Quality down. A closed season keeps them in its saved reports.
       await setList(K_QUALITY_ISSUES, []);
+      // What workers see on their home page is a published copy, not worked
+      // out live: the season score and rank, and yesterday's top earner. Left
+      // alone they would keep showing last season's numbers after the wipe.
+      await saveDoc(K_SCORE_RANKS, { byWorker:{}, total:0, period:'season', updatedAt: new Date().toISOString() });
+      cacheDrop(K_DAY_TOP);
+      await saveDoc(K_DAY_TOP, { v: 2, date: addDaysMY(todayStr(), -1), top: [], builtAt: new Date().toISOString(), reset: true });
 
       const snap = await db.collection(SUBS_COLLECTION).get();
       // Ids first: once the submissions are gone there is nothing left to
@@ -8366,8 +8386,9 @@
   // =========================================================
   // Type-a-name tag picker. Expects, under one prefix: -chips, -search, -drop,
   // -count, -more, -all, -none. Returns picked() → [{id, name}].
-  function mountTagPicker(pfx, people){
+  function mountTagPicker(pfx, people, preIds){
     const picked = [];
+    (preIds || []).forEach(id => { const w = people.find(x => x.id === id); if(w) picked.push({ id: w.id, name: w.name || '' }); });
     const $ = k => document.getElementById(pfx + '-' + k);
     const chipsEl = $('chips'), searchEl = $('search'), dropEl = $('drop'), countEl = $('count');
     let cursor = 0;
@@ -12194,6 +12215,22 @@
         </div>
         <div class="field"><label>Description</label><input type="text" id="sq-title" placeholder="e.g. Help clear the weekend backlog"></div>
         <div class="field"><label>Points on completion</label><input type="number" id="sq-points" placeholder="e.g. 50" min="1"></div>
+        <div class="field"><label>Deadline — date and time (optional)</label><input type="datetime-local" id="sq-expiry"></div>
+        <div class="help" style="margin-top:-8px;">A fixed cut-off that applies to everyone, whenever they accept it. Leave blank for no deadline. Missing it is recorded as a fail under their profile.</div>
+        <div class="field">
+          <label>How does it go out?</label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <label class="sq-mode-opt" style="flex:1;min-width:200px;display:flex;gap:8px;align-items:flex-start;border:1.5px solid var(--line);border-radius:10px;padding:10px 12px;cursor:pointer;">
+              <input type="radio" name="sq-mode" value="open" checked style="margin:3px 0 0;accent-color:var(--ink);">
+              <span><b>Open — workers accept it</b><br><span style="font-size:12px;color:var(--muted);">Goes out to the roles or people you pick; the first ones to accept take it.</span></span>
+            </label>
+            <label class="sq-mode-opt" style="flex:1;min-width:200px;display:flex;gap:8px;align-items:flex-start;border:1.5px solid var(--line);border-radius:10px;padding:10px 12px;cursor:pointer;">
+              <input type="radio" name="sq-mode" value="direct" style="margin:3px 0 0;accent-color:var(--ink);">
+              <span><b>Assign directly</b><br><span style="font-size:12px;color:var(--muted);">Goes straight onto the list of each person you pick, already in progress. No accepting.</span></span>
+            </label>
+          </div>
+        </div>
+        <div id="sq-open-box">
         <div class="field">
           <label>Open to how many workers</label>
           <input type="number" id="sq-capacity" placeholder="e.g. 1" min="1" value="1">
@@ -12204,21 +12241,28 @@
           <div class="field"><label>Opens in — minutes</label><input type="number" id="sq-opens-minutes" placeholder="0" min="0" max="59"></div>
         </div>
         <div class="help" style="margin-top:-8px;">Leave both at 0 to open immediately. Otherwise, workers see it as "opening soon" with a live countdown until this much time has passed — then Accept becomes available.</div>
-        <div class="field"><label>Deadline — date and time (optional)</label><input type="datetime-local" id="sq-expiry"></div>
-        <div class="help" style="margin-top:-8px;">A fixed cut-off that applies to everyone, whenever they accept it. Leave blank for no deadline. Missing it is recorded as a fail under their profile.</div>
         <div class="field">
           <label>Open to <span style="font-weight:400;color:var(--muted);">— tick a role, then untick anyone it is not for</span></label>
           <div id="sq-picker"></div>
         </div>
         <div class="help" style="margin-top:-8px;">Only the people chosen here see it and can accept it. Capacity still limits how many can take it.</div>
-        <div class="field">
-          <label>Or assign directly to <span style="font-weight:400;color:var(--muted);">— optional, skips role targeting</span></label>
-          <select id="sq-assign-to">
-            <option value="">Not assigning directly</option>
-            ${workers.map(w=>`<option value="${w.id}">${escapeHtml(w.name)}</option>`).join('')}
-          </select>
         </div>
-        <div class="help" style="margin-top:-8px;">Picking a worker skips role targeting, capacity, and the accept step entirely — it goes straight into their target list, already in progress.</div>
+        <div id="sq-direct-box" style="display:none;">
+          <div class="field">
+            <label>Assign to <span id="sqa-count" style="font-weight:400;color:var(--muted);"></span></label>
+            <div class="tag-chips" id="sqa-chips"></div>
+            <div class="tag-field">
+              <input type="text" id="sqa-search" autocomplete="off" placeholder="Type a name to tag them…">
+              <div class="tag-drop" id="sqa-drop" hidden></div>
+            </div>
+            <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
+              <button class="btn btn-ghost btn-sm" id="sqa-more" type="button">+ Add another person</button>
+              <button class="btn btn-ghost btn-sm" id="sqa-all" type="button">Everyone</button>
+              <button class="btn btn-ghost btn-sm" id="sqa-none" type="button">Clear all</button>
+            </div>
+          </div>
+          <div class="help" style="margin-top:-8px;">Each person gets their own copy, already in progress. Each one finishes and is reviewed on their own.</div>
+        </div>
         <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:14px;cursor:pointer;">
           <input type="checkbox" id="sq-requires-photo" checked style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
           Requires a proof photo on submission
@@ -12326,6 +12370,21 @@
     document.getElementById('sq-filter-role').onchange = () => drawSideQuestsList();
     document.getElementById('sq-filter-name').oninput = () => drawSideQuestsList();
     let sqPicker = mountPeoplePicker(document.getElementById('sq-picker'), 'sqp', roles, workers);
+    const sqPeople = workers.slice().sort((a,b) => String(a.name||'').localeCompare(String(b.name||'')));
+    let sqAssign = mountTagPicker('sqa', sqPeople);
+    const sqMode = () => (document.querySelector('input[name="sq-mode"]:checked') || {}).value || 'open';
+    const setSqMode = m => {
+      document.querySelectorAll('input[name="sq-mode"]').forEach(r => { r.checked = r.value === m; });
+      document.getElementById('sq-open-box').style.display = m === 'open' ? '' : 'none';
+      document.getElementById('sq-direct-box').style.display = m === 'direct' ? '' : 'none';
+      document.querySelectorAll('.sq-mode-opt').forEach(l => {
+        const on = l.querySelector('input').checked;
+        l.style.borderColor = on ? 'var(--ink)' : 'var(--line)';
+        l.style.background = on ? 'var(--bg)' : '';
+      });
+    };
+    document.querySelectorAll('input[name="sq-mode"]').forEach(r => { r.onchange = () => setSqMode(r.value); });
+    setSqMode('open');
 
     // ---- Challenger templates ----
     // A template keeps everything on the form except the deadline, which is a
@@ -12344,7 +12403,8 @@
         opensHours: parseInt($v('sq-opens-hours').value, 10) || 0,
         opensMinutes: parseInt($v('sq-opens-minutes').value, 10) || 0,
         roles: pv.roles, workerIds: pv.workerIds,
-        assignTo: $v('sq-assign-to').value || '',
+        mode: sqMode(),
+        assignToIds: sqAssign.picked().map(p => p.id),
         requiresPhoto: $v('sq-requires-photo').checked
       };
     };
@@ -12355,7 +12415,10 @@
       $v('sq-opens-hours').value = t && t.opensHours ? t.opensHours : '';
       $v('sq-opens-minutes').value = t && t.opensMinutes ? t.opensMinutes : '';
       $v('sq-expiry').value = '';
-      $v('sq-assign-to').value = t && t.assignTo && workers.some(w => w.id === t.assignTo) ? t.assignTo : '';
+      // Older templates kept one direct assignee as assignTo.
+      const ids = t ? (Array.isArray(t.assignToIds) ? t.assignToIds : (t.assignTo ? [t.assignTo] : [])) : [];
+      sqAssign = mountTagPicker('sqa', sqPeople, ids);
+      setSqMode(t ? (t.mode || (ids.length ? 'direct' : 'open')) : 'open');
       $v('sq-requires-photo').checked = t ? t.requiresPhoto !== false : true;
       sqPicker = mountPeoplePicker(document.getElementById('sq-picker'), 'sqp', roles, workers,
         t ? { roles: t.roles || [], workerIds: t.workerIds || [] } : undefined);
@@ -12413,34 +12476,38 @@
       const expiryRaw = document.getElementById('sq-expiry').value;
       // Stored as a fixed instant rather than a per-worker countdown.
       const expiresAtFixed = expiryRaw ? new Date(expiryRaw).toISOString() : null;
-      const assignToId = document.getElementById('sq-assign-to').value;
+      const direct = sqMode() === 'direct';
+      const assignIds = direct ? sqAssign.picked().map(p => p.id) : [];
       const { roles: selectedRoles, workerIds: selectedWorkers } = sqPicker.value();
       const requiresPhoto = document.getElementById('sq-requires-photo').checked;
       const msg = document.getElementById('sq-msg');
       if(!title || !points || points<=0){ msg.style.color='var(--red)'; msg.textContent='Please fill in a description and valid points.'; return; }
-      if(!capacity || capacity<=0){ msg.style.color='var(--red)'; msg.textContent='Capacity must be a valid number, at least 1.'; return; }
+      if(!direct && (!capacity || capacity<=0)){ msg.style.color='var(--red)'; msg.textContent='Capacity must be a valid number, at least 1.'; return; }
       if(expiryRaw && isNaN(new Date(expiryRaw).getTime())){ msg.style.color='var(--red)'; msg.textContent='That deadline isn\'t a valid date and time.'; return; }
       if(expiresAtFixed && new Date(expiresAtFixed).getTime() < Date.now()){ msg.style.color='var(--red)'; msg.textContent='That deadline is already in the past.'; return; }
-      if(!assignToId && selectedRoles.length===0 && selectedWorkers.length===0){ msg.style.color='var(--red)'; msg.textContent='Pick at least one role or person, or assign it directly to a specific worker.'; return; }
+      if(direct && !assignIds.length){ msg.style.color='var(--red)'; msg.textContent='Tag at least one person to assign it to.'; return; }
+      if(!direct && selectedRoles.length===0 && selectedWorkers.length===0){ msg.style.color='var(--red)'; msg.textContent='Pick at least one role or person it is open to.'; return; }
       this.disabled = true; this.textContent = 'Creating…';
       const questId = uid();
       const now = new Date();
       const opensAtMs = now.getTime() + (opensHours*60 + opensMinutes)*60*1000;
       const res = await mutateSideQuests(quests => quests.concat([{
         id: questId, title, points, requiresPhoto, expiresAtFixed: expiresAtFixed || null,
-        roles: assignToId ? [] : selectedRoles,
-        workerIds: assignToId ? [] : selectedWorkers,
-        capacity: assignToId ? 1 : capacity,
-        opensAt: (opensHours>0 || opensMinutes>0) ? new Date(opensAtMs).toISOString() : null,
-        active: !assignToId, // directly-assigned quests are already claimed, so never open to others
+        roles: direct ? [] : selectedRoles,
+        workerIds: direct ? [] : selectedWorkers,
+        // A directly assigned task holds exactly one place per person given it.
+        capacity: direct ? assignIds.length : capacity,
+        opensAt: (!direct && (opensHours>0 || opensMinutes>0)) ? new Date(opensAtMs).toISOString() : null,
+        active: !direct, // directly-assigned quests are already claimed, so never open to others
         createdAt: now.toISOString(),
-        createdBy: currentAdminName()
+        createdBy: currentAdminName(),
+        ...(direct ? { assignedDirectly: true } : {})
       }]));
       if(res.ok) adminLog('Created a challenger task', title + ' · ' + points + ' pts');
       let ok = res.ok;
-      if(ok && assignToId){
-        const assigned = {
-          id: uid(), workerId: assignToId, title, points,
+      if(ok && direct){
+        const assigned = assignIds.map(wid => ({
+          id: uid(), workerId: wid, title, points,
           period: 'Challenger Task', status: 'active', createdAt: todayStr(),
           requiresPhoto, sideQuestId: questId, acceptedAt: new Date().toISOString(),
           // Same deadline the normal accept flow computes — without this the
@@ -12448,18 +12515,19 @@
           // assigned task can sit "in progress" forever no matter how far
           // past its due date it gets.
           expiresAt: expiresAtFixed || null
-        };
-        ok = await applyTargetDeltas({ add: [assigned] });
+        }));
+        ok = await applyTargetDeltas({ add: assigned });
       }
       this.disabled = false; this.textContent = 'Create Challenger Task';
       if(ok){
         document.getElementById('sq-title').value=''; document.getElementById('sq-points').value=''; document.getElementById('sq-expiry').value='';
         document.getElementById('sq-capacity').value='1'; document.getElementById('sq-opens-hours').value=''; document.getElementById('sq-opens-minutes').value='';
-        document.getElementById('sq-assign-to').value='';
         fillSqForm(null); drawSqtPick('');
-        const assignedWorker = assignToId ? workers.find(w=>w.id===assignToId) : null;
+        const names = assignIds.map(id => (workers.find(w => w.id === id) || {}).name).filter(Boolean);
         msg.style.color='var(--green)';
-        msg.textContent = assignedWorker ? `Challenger task created and assigned directly to ${assignedWorker.name}.` : `Challenger task created — visible to ${selectedRoles.join(', ')}.`;
+        msg.textContent = direct
+          ? `Challenger task created and assigned directly to ${names.length > 3 ? names.length + ' people' : names.join(', ')}.`
+          : `Challenger task created — open to ${selectedRoles.concat(selectedWorkers.map(id => (workers.find(w=>w.id===id)||{}).name).filter(Boolean)).join(', ')}.`;
         drawSideQuestsList();
       } else { msg.style.color='var(--red)'; msg.textContent='Could not save — try again.'; }
     };
@@ -13528,7 +13596,9 @@
         .filter(x=>x.r)
         .sort((a,b)=> (b.r.exact != null ? b.r.exact : b.r.score)
                     - (a.r.exact != null ? a.r.exact : a.r.score));
-      if(rows.length) await publishScoreRanks(rows, 'season');
+      // Published even when empty, so an emptied season shows no score
+      // rather than whatever was published last.
+      await publishScoreRanks(rows, 'season');
     }catch(e){ console.error('Could not refresh scores:', e); }
   }
 
@@ -13653,7 +13723,7 @@
     // recalculating the whole team.
     // Only the full score is published; a checking view with open work left
     // out must not change what workers see.
-    if(rows.length && !anyExcluded) publishScoreRanks(rows, scorePeriod);
+    if(!anyExcluded && (rows.length || scorePeriod === 'season')) publishScoreRanks(rows, scorePeriod);
     el.querySelectorAll('.sc-ex').forEach(cb => {
       cb.onchange = () => {
         const next = {};
