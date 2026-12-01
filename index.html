@@ -772,7 +772,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-01c';
+  const APP_BUILD = '2026-12-01e';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -2081,6 +2081,17 @@
   }
 
   // An admin taking a reminder off the board before everyone has cleared.
+  // Nudge: stamps every reminder still on the wall. The wall display already
+  // listens to these documents, so the stamp reaches every open screen at
+  // once and each rings its reminders again, one after another.
+  async function nudgeAnnouncements(list){
+    const at = new Date().toISOString();
+    try{
+      await Promise.all(list.map(a => db.collection(ANN_COLLECTION).doc(a.id).update({ nudgedAt: at })));
+      adminLog('Nudged the wall display', list.length + ' reminder' + (list.length === 1 ? '' : 's'), 'change');
+      return true;
+    }catch(e){ showFbError('Could not nudge: ' + e.message); return false; }
+  }
   async function clearAnnouncement(id){
     try{
       await db.collection(ANN_COLLECTION).doc(id).update({
@@ -8352,6 +8363,69 @@
   // =========================================================
   // INSTRUCTIONS  —  posting screen and the office wall display
   // =========================================================
+  // Type-a-name tag picker. Expects, under one prefix: -chips, -search, -drop,
+  // -count, -more, -all, -none. Returns picked() → [{id, name}].
+  function mountTagPicker(pfx, people){
+    const picked = [];
+    const $ = k => document.getElementById(pfx + '-' + k);
+    const chipsEl = $('chips'), searchEl = $('search'), dropEl = $('drop'), countEl = $('count');
+    let cursor = 0;
+    const remaining = q => {
+      const needle = String(q || '').trim().toLowerCase();
+      return people.filter(w => !picked.some(p => p.id === w.id) &&
+        (!needle || String(w.name || '').toLowerCase().includes(needle)));
+    };
+    const add = w => { if(w && !picked.some(p => p.id === w.id)) picked.push({ id: w.id, name: w.name || '' }); };
+    const paintChips = () => {
+      chipsEl.innerHTML = picked.map(p => `
+        <span class="tag-chip">${escapeHtml(p.name)}
+          <button type="button" data-untag="${p.id}" aria-label="Remove">&times;</button>
+        </span>`).join('');
+      if(countEl) countEl.textContent = picked.length ? '· ' + picked.length + ' tagged' : '';
+      chipsEl.querySelectorAll('[data-untag]').forEach(b => {
+        b.onclick = () => {
+          const i = picked.findIndex(p => p.id === b.dataset.untag);
+          if(i > -1) picked.splice(i, 1);
+          paintChips();
+        };
+      });
+      searchEl.disabled = remaining('').length === 0;
+      searchEl.placeholder = searchEl.disabled ? 'Everyone is tagged' : 'Type a name to tag them…';
+    };
+    const closeDrop = () => { dropEl.hidden = true; cursor = 0; };
+    const openDrop = () => {
+      const list = remaining(searchEl.value);
+      dropEl.innerHTML = list.length
+        ? list.map((w, i) => `<div data-pick="${w.id}" class="${i === cursor ? 'on' : ''}"
+            >${escapeHtml(w.name || 'Unnamed')}</div>`).join('')
+        : `<div class="none">No one left matching that.</div>`;
+      dropEl.hidden = false;
+      dropEl.querySelectorAll('[data-pick]').forEach(d => {
+        d.onmousedown = e => {
+          e.preventDefault();
+          add(people.find(x => x.id === d.dataset.pick));
+          searchEl.value = ''; paintChips(); closeDrop();
+        };
+      });
+    };
+    searchEl.oninput = () => { cursor = 0; openDrop(); };
+    searchEl.onfocus = () => openDrop();
+    searchEl.onblur = () => setTimeout(() => { if(document.activeElement !== searchEl) closeDrop(); }, 120);
+    searchEl.onkeydown = e => {
+      const list = remaining(searchEl.value);
+      if(e.key === 'ArrowDown'){ e.preventDefault(); cursor = Math.min(cursor + 1, list.length - 1); openDrop(); }
+      else if(e.key === 'ArrowUp'){ e.preventDefault(); cursor = Math.max(cursor - 1, 0); openDrop(); }
+      else if(e.key === 'Enter'){ e.preventDefault(); const w = list[cursor];
+        if(w){ add(w); searchEl.value = ''; cursor = 0; paintChips(); closeDrop(); } }
+      else if(e.key === 'Escape') closeDrop();
+    };
+    $('more').onclick = () => { if(searchEl.disabled) return; searchEl.focus(); openDrop(); };
+    $('all').onclick  = () => { people.forEach(add); searchEl.value = ''; paintChips(); closeDrop(); };
+    $('none').onclick = () => { picked.length = 0; searchEl.value = ''; paintChips(); closeDrop(); };
+    paintChips();
+    return { picked: () => picked.slice() };
+  }
+
   async function renderReminders(){
     const el = document.getElementById('view-reminders');
     if(!el) return;
@@ -8372,17 +8446,16 @@
             placeholder="e.g. MH370 pallets move to Bay 4 now — do not break the seal"></textarea></div>
         <div class="field">
           <label>Who is it for? <span id="rem-count" style="font-weight:500;color:var(--muted);"></span></label>
-          <div style="display:flex;gap:6px;margin-bottom:9px;">
-            <button class="btn btn-ghost btn-sm" id="rem-all" type="button">Select everyone</button>
-            <button class="btn btn-ghost btn-sm" id="rem-none" type="button">Clear selection</button>
+          <div class="tag-chips" id="rem-chips"></div>
+          <div class="tag-field" id="rem-field">
+            <input type="text" id="rem-search" autocomplete="off"
+              placeholder="Type a name to tag them…">
+            <div class="tag-drop" id="rem-drop" hidden></div>
           </div>
-          <div class="rem-grid">
-            ${sorted.length ? sorted.map(w => `
-              <label class="rem-pick">
-                <input type="checkbox" class="rem-w" value="${w.id}"
-                  data-name="${escapeHtml(w.name || '')}">
-                <span>${escapeHtml(w.name || 'Unnamed')}</span>
-              </label>`).join('') : '<div class="empty">No workers yet.</div>'}
+          <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
+            <button class="btn btn-ghost btn-sm" id="rem-more" type="button">+ Tag another person</button>
+            <button class="btn btn-ghost btn-sm" id="rem-all" type="button">Tag everyone</button>
+            <button class="btn btn-ghost btn-sm" id="rem-none" type="button">Clear all</button>
           </div>
         </div>
         <button class="btn btn-primary btn-block" id="rem-post">Post to the wall display</button>
@@ -8394,6 +8467,9 @@
         <div class="help">Put this on the office screen. It fills the screen, keeps itself awake,
           and sounds a horn whenever a reminder is posted from anywhere. Press Escape to leave.</div>
         <button class="btn btn-amber btn-block" id="rem-open">Open wall display</button>
+        <button class="btn btn-ghost btn-block" id="rem-nudge" style="margin-top:8px;"
+          ${live.filter(annIsLive).length ? '' : 'disabled'}>🔔 Nudge — ring every reminder on the TV again</button>
+        <div id="rem-nudge-msg" style="margin-top:6px;font-size:12.5px;"></div>
       </div>
 
       <div class="card">
@@ -8443,34 +8519,37 @@
           : '<div class="empty">No reminders.</div>'}</div>
       </div>`;
 
-    const boxes = () => [...el.querySelectorAll('.rem-w')];
-    // Shown next to the heading so whoever is posting can see how many are
-    // ticked without counting the highlighted boxes themselves.
-    const countEl = document.getElementById('rem-count');
-    const refreshCount = () => {
-      const n = boxes().filter(b => b.checked).length;
-      if(countEl) countEl.textContent = n ? '· ' + n + ' selected' : '';
-    };
-    boxes().forEach(b => b.addEventListener('change', refreshCount));
-    document.getElementById('rem-all').onclick  = () => { boxes().forEach(b => b.checked = true);  refreshCount(); };
-    document.getElementById('rem-none').onclick = () => { boxes().forEach(b => b.checked = false); refreshCount(); };
+    // Same type-a-name picker the workers use: type, pick from the list,
+    // and each pick becomes a chip. Only names picked from the list get in.
+    const tagger = mountTagPicker('rem', sorted);
     document.getElementById('rem-open').onclick = () => openWallDisplay();
-    refreshCount();
+    document.getElementById('rem-nudge').onclick = async function(){
+      const onWall = live.filter(annIsLive);
+      const m = document.getElementById('rem-nudge-msg');
+      if(!onWall.length){ m.style.color = 'var(--muted)'; m.textContent = 'Nothing on the wall to ring.'; return; }
+      this.disabled = true; this.textContent = 'Nudging…';
+      const ok = await nudgeAnnouncements(onWall);
+      this.disabled = false; this.textContent = '🔔 Nudge — ring every reminder on the TV again';
+      m.style.color = ok ? 'var(--green)' : 'var(--red)';
+      m.textContent = ok
+        ? `Ringing ${onWall.length} reminder${onWall.length === 1 ? '' : 's'} on the TV now, one after another.`
+        : 'Could not nudge — try again.';
+    };
 
     document.getElementById('rem-post').onclick = async function(){
       const msg = document.getElementById('rem-msg');
       const text = document.getElementById('rem-text').value.trim();
       msg.style.color = 'var(--red)';
       if(text.length < 3){ msg.textContent = 'Type the reminder first.'; return; }
-      const picked = boxes().filter(b => b.checked);
+      const picked = tagger.picked();
       if(picked.length === 0){
-        msg.textContent = 'Tag at least one person, or press "Select everyone".'; return;
+        msg.textContent = 'Tag at least one person, or press "Tag everyone".'; return;
       }
       this.disabled = true; this.textContent = 'Posting…';
       const rec = await postAnnouncement({
         text,
-        workerIds: picked.map(b => b.value),
-        workerNames: picked.map(b => b.dataset.name).filter(Boolean)
+        workerIds: picked.map(p => p.id),
+        workerNames: picked.map(p => p.name).filter(Boolean)
       });
       this.disabled = false; this.textContent = 'Post to the wall display';
       if(rec){ renderReminders(); }
@@ -8746,7 +8825,9 @@
     const who = names && names.length
       ? (ms ? 'Untuk ' : 'For ') + names.map(wallSpeakName).join(', ') + '.'
       : (ms ? 'Untuk semua.' : 'For everyone.');
-    const head = kind === 'still'
+    const head = kind === 'still' && !(hours >= 1)
+      ? (ms ? 'Peringatan.' : 'Reminder.')
+      : kind === 'still'
       ? (ms ? 'Peringatan. Masih belum selesai, ' + hours + ' jam.'
             : 'Reminder. Still not done after ' + hours + (hours === 1 ? ' hour.' : ' hours.'))
       : (ms ? 'Peringatan baru.' : 'New reminder.');
@@ -8787,6 +8868,8 @@
     // Counted from when it was posted, not from when this screen opened, so
     // reopening the wall neither rings a backlog nor resets the count.
     const rungHour = new Map();      // ann id -> last full hour rung for
+    const nudgeSeen = new Map();     // ann id -> last nudge stamp seen
+    let nudgeQueue = [], nudgeTimer = null, nudgePlaying = false;
     const hoursOpen = a => Math.floor((Date.now() - new Date(a.at).getTime()) / ANN_RING_EVERY_MS);
     const PER_PAGE = 8;   // an upper bound — the page holds only as many as fit at a readable size
 
@@ -9015,6 +9098,20 @@
       // already is, so opening the wall at 3pm does not ring for the 1pm,
       // 2pm and 3pm marks of a reminder posted at noon.
       items.forEach(a => { if(!rungHour.has(a.id)) rungHour.set(a.id, hoursOpen(a)); });
+      // A nudge from the admin: every reminder whose stamp is new rings again,
+      // one after another. Stamps already there when the screen opened are
+      // old news and stay quiet.
+      const nudged = items.filter(a => a.nudgedAt && nudgeSeen.get(a.id) !== a.nudgedAt);
+      items.forEach(a => { if(a.nudgedAt) nudgeSeen.set(a.id, a.nudgedAt); });
+      if(!firstPaint && nudged.length){
+        nudged.forEach(a => { if(!nudgeQueue.some(x => x.id === a.id)) nudgeQueue.push(a); });
+        // Oldest first. The stamps arrive one document at a time, so wait a
+        // moment for the rest before the first one rings.
+        nudgeQueue.sort((a, b) => String(a.at).localeCompare(String(b.at)));
+        if(!nudgePlaying){ clearTimeout(nudgeTimer); nudgeTimer = setTimeout(playNudges, 1500); }
+        paint();
+        return;
+      }
       // On the very first load everything is already old news — announcing
       // a morning's backlog one after another would be noise, not a signal.
       const fresh = items.filter(a => !seen.has(a.id));
@@ -9032,6 +9129,22 @@
           || (idx > -1 && a.workerNames && a.workerNames[idx]) || 'Someone';
         takeover('done', 'Cleared', a.text, name);
       } else paint();
+    }
+
+    // Rings the nudged reminders in turn, each after the last has folded away.
+    function playNudges(){
+      clearTimeout(nudgeTimer);
+      if(!nudgeQueue.length){ nudgePlaying = false; return; }
+      nudgePlaying = true;
+      if(el.querySelector('.wd-over')){ nudgeTimer = setTimeout(playNudges, 1000); return; }
+      const q = nudgeQueue.shift();
+      const a = items.find(x => x.id === q.id);
+      if(a){
+        const waiting = annOutstandingNames(a);
+        takeover('still', 'Reminder', a.text, waiting.length ? waiting.join(' · ') : 'EVERYONE',
+          waiting, hoursOpen(a));
+      }
+      nudgeTimer = setTimeout(playNudges, a ? 9600 : 0);
     }
 
     function tickClock(){
@@ -9076,7 +9189,7 @@
 
     function exit(){
       try{ if(unsub) unsub(); }catch(e){}
-      clearInterval(clockTimer); clearInterval(pageTimer); clearTimeout(takeoverTimer);
+      clearInterval(clockTimer); clearInterval(pageTimer); clearTimeout(takeoverTimer); clearTimeout(nudgeTimer);
       clearTimeout(speakTimer);
       try{ window.speechSynthesis && window.speechSynthesis.cancel(); }catch(e){}
       window.removeEventListener('keydown', onKey);
