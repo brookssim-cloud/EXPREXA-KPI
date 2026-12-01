@@ -772,7 +772,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-01e';
+  const APP_BUILD = '2026-12-01f';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -1947,6 +1947,7 @@
   // Saved "who is closed" selections for closures, so a usual holiday is a
   // date and one tap. One can be the default, loaded when the page opens.
   const K_CLOSURE_TEMPLATES = 'perf-closure-templates';
+  const K_SQ_TEMPLATES = 'perf-challenger-templates';
 
   // Submissions carry embedded proof photos, so — unlike every other list
   // above, which lives as one JSON array inside a single Firestore document —
@@ -12181,6 +12182,16 @@
       <div class="card">
         <h3>New challenger task</h3>
         <div class="help">Challenger tasks go out to workers in the role(s) you pick below — not the whole team. Once the accept limit is reached, it closes automatically for everyone else in scope. Reopen it later from the list below if you want more people to take it on.</div>
+        <div class="field">
+          <label>Template <span style="font-weight:400;color:var(--muted);">— fills in the form; change anything before creating</span></label>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <select id="sqt-pick" style="flex:1;min-width:180px;"></select>
+            <button type="button" class="btn btn-ghost btn-sm" id="sqt-save">Save as new</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="sqt-update" style="display:none;">Update</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="sqt-delete" style="display:none;color:var(--red);">Delete</button>
+          </div>
+          <div id="sqt-msg" style="margin-top:6px;font-size:12px;"></div>
+        </div>
         <div class="field"><label>Description</label><input type="text" id="sq-title" placeholder="e.g. Help clear the weekend backlog"></div>
         <div class="field"><label>Points on completion</label><input type="number" id="sq-points" placeholder="e.g. 50" min="1"></div>
         <div class="field">
@@ -12314,7 +12325,84 @@
     document.getElementById('sq-filter-status').onchange = () => drawSideQuestsList();
     document.getElementById('sq-filter-role').onchange = () => drawSideQuestsList();
     document.getElementById('sq-filter-name').oninput = () => drawSideQuestsList();
-    const sqPicker = mountPeoplePicker(document.getElementById('sq-picker'), 'sqp', roles, workers);
+    let sqPicker = mountPeoplePicker(document.getElementById('sq-picker'), 'sqp', roles, workers);
+
+    // ---- Challenger templates ----
+    // A template keeps everything on the form except the deadline, which is a
+    // fixed date and time and would be stale by the next use.
+    let sqTemplates = await getList(K_SQ_TEMPLATES);
+    const sqtPick = document.getElementById('sqt-pick');
+    const sqtMsg = (t, good) => { const m = document.getElementById('sqt-msg');
+      m.style.color = good ? 'var(--green)' : 'var(--red)'; m.textContent = t || ''; };
+    const $v = id => document.getElementById(id);
+    const sqFormValue = () => {
+      const pv = sqPicker.value();
+      return {
+        title: $v('sq-title').value.trim(),
+        points: parseInt($v('sq-points').value, 10) || 0,
+        capacity: parseInt($v('sq-capacity').value, 10) || 1,
+        opensHours: parseInt($v('sq-opens-hours').value, 10) || 0,
+        opensMinutes: parseInt($v('sq-opens-minutes').value, 10) || 0,
+        roles: pv.roles, workerIds: pv.workerIds,
+        assignTo: $v('sq-assign-to').value || '',
+        requiresPhoto: $v('sq-requires-photo').checked
+      };
+    };
+    const fillSqForm = t => {
+      $v('sq-title').value = t ? t.title || '' : '';
+      $v('sq-points').value = t && t.points ? t.points : '';
+      $v('sq-capacity').value = t && t.capacity ? t.capacity : 1;
+      $v('sq-opens-hours').value = t && t.opensHours ? t.opensHours : '';
+      $v('sq-opens-minutes').value = t && t.opensMinutes ? t.opensMinutes : '';
+      $v('sq-expiry').value = '';
+      $v('sq-assign-to').value = t && t.assignTo && workers.some(w => w.id === t.assignTo) ? t.assignTo : '';
+      $v('sq-requires-photo').checked = t ? t.requiresPhoto !== false : true;
+      sqPicker = mountPeoplePicker(document.getElementById('sq-picker'), 'sqp', roles, workers,
+        t ? { roles: t.roles || [], workerIds: t.workerIds || [] } : undefined);
+    };
+    const drawSqtPick = sel => {
+      sqtPick.innerHTML = '<option value="">— No template —</option>' + sqTemplates.slice()
+        .sort((a,b) => String(a.name).localeCompare(String(b.name)))
+        .map(t => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name)}</option>`).join('');
+      sqtPick.value = sel || '';
+      const t = sqTemplates.find(x => x.id === sqtPick.value);
+      ['sqt-update','sqt-delete'].forEach(k => $v(k).style.display = t ? '' : 'none');
+    };
+    const saveSqTemplates = async next => {
+      const ok = await setList(K_SQ_TEMPLATES, next);
+      if(ok) sqTemplates = next;
+      return ok;
+    };
+    drawSqtPick('');
+    sqtPick.onchange = () => {
+      const t = sqTemplates.find(x => x.id === sqtPick.value);
+      drawSqtPick(sqtPick.value); fillSqForm(t || null); sqtMsg('');
+    };
+    $v('sqt-save').onclick = async () => {
+      const v = sqFormValue();
+      if(!v.title){ sqtMsg('Fill in at least the description first.'); return; }
+      const name = (prompt('Name this template:', v.title) || '').trim();
+      if(!name) return;
+      if(sqTemplates.some(t => String(t.name).toLowerCase() === name.toLowerCase())){
+        sqtMsg('A template with that name already exists — pick it and press Update instead.'); return; }
+      const t = Object.assign({ id: uid(), name }, v);
+      if(await saveSqTemplates(sqTemplates.concat([t]))){ drawSqtPick(t.id); sqtMsg(`Saved "${name}".`, true); }
+      else sqtMsg('Could not save — try again.');
+    };
+    $v('sqt-update').onclick = async () => {
+      const id = sqtPick.value; const old = sqTemplates.find(t => t.id === id); if(!old) return;
+      const v = sqFormValue();
+      if(!v.title){ sqtMsg('Fill in at least the description first.'); return; }
+      const next = sqTemplates.map(t => t.id === id ? Object.assign({ id, name: t.name }, v) : t);
+      if(await saveSqTemplates(next)){ drawSqtPick(id); sqtMsg(`Updated "${old.name}".`, true); }
+      else sqtMsg('Could not save — try again.');
+    };
+    $v('sqt-delete').onclick = async () => {
+      const id = sqtPick.value; const old = sqTemplates.find(t => t.id === id); if(!old) return;
+      if(!confirm(`Delete the template "${old.name}"? Challenger tasks already made from it stay as they are.`)) return;
+      if(await saveSqTemplates(sqTemplates.filter(t => t.id !== id))){ drawSqtPick(''); fillSqForm(null); sqtMsg(`Deleted "${old.name}".`, true); }
+      else sqtMsg('Could not delete — try again.');
+    };
     document.getElementById('sq-add').onclick = async function(){
       const title = document.getElementById('sq-title').value.trim();
       const points = parseInt(document.getElementById('sq-points').value, 10);
@@ -12368,8 +12456,7 @@
         document.getElementById('sq-title').value=''; document.getElementById('sq-points').value=''; document.getElementById('sq-expiry').value='';
         document.getElementById('sq-capacity').value='1'; document.getElementById('sq-opens-hours').value=''; document.getElementById('sq-opens-minutes').value='';
         document.getElementById('sq-assign-to').value='';
-        sqPicker.reset();
-        document.getElementById('sq-requires-photo').checked = true;
+        fillSqForm(null); drawSqtPick('');
         const assignedWorker = assignToId ? workers.find(w=>w.id===assignToId) : null;
         msg.style.color='var(--green)';
         msg.textContent = assignedWorker ? `Challenger task created and assigned directly to ${assignedWorker.name}.` : `Challenger task created — visible to ${selectedRoles.join(', ')}.`;
