@@ -2,13 +2,18 @@ name: Telegram Notify — Exprexa Performance
 
 on:
   schedule:
-    # Runs every 30 minutes. GitHub's cron uses UTC — Malaysia is UTC+8, so
-    # this covers 9:00am to 8:30pm Malaysia time, plus one final check
-    # exactly at 9:00pm to line up with the daily task deadline. Adjust the
-    # hours below if you want a different window or frequency.
-    - cron: '*/30 1-12 * * *'
-    - cron: '0 13 * * *'
-  workflow_dispatch: {} # lets you trigger it manually from the Actions tab, for testing
+    # One morning digest a day. GitHub's cron uses UTC — Malaysia is UTC+8,
+    # so these are 9:00, 9:30, 10:00, 10:30 and 11:00am Malaysia time. The
+    # script sends on the first of these that runs and skips the rest, so a
+    # late or skipped GitHub run still gets the digest out.
+    - cron: '0,30 1-2 * * *'
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Send the digest now, even if today''s was already sent'
+        type: boolean
+        default: false
 
 jobs:
   notify:
@@ -25,9 +30,10 @@ jobs:
       - name: Install dependencies
         run: npm install firebase-admin node-fetch@2
 
-      - name: Run notification check
+      - name: Send the morning digest
         env:
           FIREBASE_SERVICE_ACCOUNT_JSON: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          FORCE_DIGEST: ${{ github.event.inputs.force == 'true' && '1' || '0' }}
         run: node scripts/notify-telegram.js
