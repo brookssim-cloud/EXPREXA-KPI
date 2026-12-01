@@ -557,6 +557,10 @@
   }
   .tag-chip button:hover{ background:var(--red); color:#fff; }
   .tag-field{ position:relative; }
+  .sq-seg{ display:inline-flex; background:var(--bg); border:1px solid var(--line); border-radius:999px; padding:3px; gap:2px; }
+  .sq-seg button{ border:0; background:transparent; font:inherit; font-size:13px; font-weight:600; color:var(--muted);
+    padding:6px 14px; border-radius:999px; cursor:pointer; text-transform:none; letter-spacing:0; }
+  .sq-seg button.on{ background:var(--ink); color:#fff; box-shadow:0 1px 3px rgba(0,0,0,.15); }
   .tag-field input{ width:100%; box-sizing:border-box; }
   .tag-drop{
     position:absolute; left:0; right:0; top:calc(100% + 4px); z-index:40;
@@ -772,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-01h';
+  const APP_BUILD = '2026-12-01i';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -12219,16 +12223,11 @@
         <div class="help" style="margin-top:-8px;">A fixed cut-off that applies to everyone, whenever they accept it. Leave blank for no deadline. Missing it is recorded as a fail under their profile.</div>
         <div class="field">
           <label>How does it go out?</label>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <label class="sq-mode-opt" style="flex:1;min-width:200px;display:flex;gap:8px;align-items:flex-start;border:1.5px solid var(--line);border-radius:10px;padding:10px 12px;cursor:pointer;">
-              <input type="radio" name="sq-mode" value="open" checked style="margin:3px 0 0;accent-color:var(--ink);">
-              <span><b>Open — workers accept it</b><br><span style="font-size:12px;color:var(--muted);">Goes out to the roles or people you pick; the first ones to accept take it.</span></span>
-            </label>
-            <label class="sq-mode-opt" style="flex:1;min-width:200px;display:flex;gap:8px;align-items:flex-start;border:1.5px solid var(--line);border-radius:10px;padding:10px 12px;cursor:pointer;">
-              <input type="radio" name="sq-mode" value="direct" style="margin:3px 0 0;accent-color:var(--ink);">
-              <span><b>Assign directly</b><br><span style="font-size:12px;color:var(--muted);">Goes straight onto the list of each person you pick, already in progress. No accepting.</span></span>
-            </label>
+          <div class="sq-seg" role="tablist">
+            <button type="button" data-sq-mode="open">Open to workers</button>
+            <button type="button" data-sq-mode="direct">Assign directly</button>
           </div>
+          <div id="sq-mode-help" class="help" style="margin:6px 0 0;"></div>
         </div>
         <div id="sq-open-box">
         <div class="field">
@@ -12249,19 +12248,10 @@
         </div>
         <div id="sq-direct-box" style="display:none;">
           <div class="field">
-            <label>Assign to <span id="sqa-count" style="font-weight:400;color:var(--muted);"></span></label>
-            <div class="tag-chips" id="sqa-chips"></div>
-            <div class="tag-field">
-              <input type="text" id="sqa-search" autocomplete="off" placeholder="Type a name to tag them…">
-              <div class="tag-drop" id="sqa-drop" hidden></div>
-            </div>
-            <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
-              <button class="btn btn-ghost btn-sm" id="sqa-more" type="button">+ Add another person</button>
-              <button class="btn btn-ghost btn-sm" id="sqa-all" type="button">Everyone</button>
-              <button class="btn btn-ghost btn-sm" id="sqa-none" type="button">Clear all</button>
-            </div>
+            <label>Assign to <span style="font-weight:400;color:var(--muted);">— tick a role, then untick anyone it is not for</span></label>
+            <div id="sqa-picker"></div>
           </div>
-          <div class="help" style="margin-top:-8px;">Each person gets their own copy, already in progress. Each one finishes and is reviewed on their own.</div>
+          <div class="help" style="margin-top:-8px;">Everyone ticked gets their own copy, already in progress. Each one finishes and is reviewed on their own.</div>
         </div>
         <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:14px;cursor:pointer;">
           <input type="checkbox" id="sq-requires-photo" checked style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
@@ -12370,20 +12360,28 @@
     document.getElementById('sq-filter-role').onchange = () => drawSideQuestsList();
     document.getElementById('sq-filter-name').oninput = () => drawSideQuestsList();
     let sqPicker = mountPeoplePicker(document.getElementById('sq-picker'), 'sqp', roles, workers);
-    const sqPeople = workers.slice().sort((a,b) => String(a.name||'').localeCompare(String(b.name||'')));
-    let sqAssign = mountTagPicker('sqa', sqPeople);
-    const sqMode = () => (document.querySelector('input[name="sq-mode"]:checked') || {}).value || 'open';
-    const setSqMode = m => {
-      document.querySelectorAll('input[name="sq-mode"]').forEach(r => { r.checked = r.value === m; });
-      document.getElementById('sq-open-box').style.display = m === 'open' ? '' : 'none';
-      document.getElementById('sq-direct-box').style.display = m === 'direct' ? '' : 'none';
-      document.querySelectorAll('.sq-mode-opt').forEach(l => {
-        const on = l.querySelector('input').checked;
-        l.style.borderColor = on ? 'var(--ink)' : 'var(--line)';
-        l.style.background = on ? 'var(--bg)' : '';
-      });
+    // Direct assignment uses the same role-then-untick picker as "Open to".
+    let sqAssign = mountPeoplePicker(document.getElementById('sqa-picker'), 'sqd', roles, workers);
+    // Who that picker comes to right now: everyone in a ticked whole role,
+    // plus each person ticked on their own.
+    const sqAssignIds = () => {
+      const v = sqAssign.value();
+      return workers.filter(w => v.roles.includes(w.role) || v.workerIds.includes(w.id)).map(w => w.id);
     };
-    document.querySelectorAll('input[name="sq-mode"]').forEach(r => { r.onchange = () => setSqMode(r.value); });
+    let _sqMode = 'open';
+    const sqMode = () => _sqMode;
+    const SQ_MODE_HELP = {
+      open: 'Goes out to the roles or people you pick. The first ones to accept take it.',
+      direct: 'Goes straight onto the list of everyone you pick, already in progress — no accepting.'
+    };
+    const setSqMode = m => {
+      _sqMode = m === 'direct' ? 'direct' : 'open';
+      document.querySelectorAll('[data-sq-mode]').forEach(b => b.classList.toggle('on', b.dataset.sqMode === _sqMode));
+      document.getElementById('sq-open-box').style.display = _sqMode === 'open' ? '' : 'none';
+      document.getElementById('sq-direct-box').style.display = _sqMode === 'direct' ? '' : 'none';
+      document.getElementById('sq-mode-help').textContent = SQ_MODE_HELP[_sqMode];
+    };
+    document.querySelectorAll('[data-sq-mode]').forEach(b => { b.onclick = () => setSqMode(b.dataset.sqMode); });
     setSqMode('open');
 
     // ---- Challenger templates ----
@@ -12404,7 +12402,8 @@
         opensMinutes: parseInt($v('sq-opens-minutes').value, 10) || 0,
         roles: pv.roles, workerIds: pv.workerIds,
         mode: sqMode(),
-        assignToIds: sqAssign.picked().map(p => p.id),
+        assignRoles: sqAssign.value().roles,
+        assignToIds: sqAssign.value().workerIds,
         requiresPhoto: $v('sq-requires-photo').checked
       };
     };
@@ -12417,7 +12416,9 @@
       $v('sq-expiry').value = '';
       // Older templates kept one direct assignee as assignTo.
       const ids = t ? (Array.isArray(t.assignToIds) ? t.assignToIds : (t.assignTo ? [t.assignTo] : [])) : [];
-      sqAssign = mountTagPicker('sqa', sqPeople, ids);
+      const aRoles = t && Array.isArray(t.assignRoles) ? t.assignRoles : [];
+      sqAssign = mountPeoplePicker(document.getElementById('sqa-picker'), 'sqd', roles, workers,
+        (aRoles.length || ids.length) ? { roles: aRoles, workerIds: ids } : undefined);
       setSqMode(t ? (t.mode || (ids.length ? 'direct' : 'open')) : 'open');
       $v('sq-requires-photo').checked = t ? t.requiresPhoto !== false : true;
       sqPicker = mountPeoplePicker(document.getElementById('sq-picker'), 'sqp', roles, workers,
@@ -12477,7 +12478,7 @@
       // Stored as a fixed instant rather than a per-worker countdown.
       const expiresAtFixed = expiryRaw ? new Date(expiryRaw).toISOString() : null;
       const direct = sqMode() === 'direct';
-      const assignIds = direct ? sqAssign.picked().map(p => p.id) : [];
+      const assignIds = direct ? sqAssignIds() : [];
       const { roles: selectedRoles, workerIds: selectedWorkers } = sqPicker.value();
       const requiresPhoto = document.getElementById('sq-requires-photo').checked;
       const msg = document.getElementById('sq-msg');
@@ -12485,7 +12486,7 @@
       if(!direct && (!capacity || capacity<=0)){ msg.style.color='var(--red)'; msg.textContent='Capacity must be a valid number, at least 1.'; return; }
       if(expiryRaw && isNaN(new Date(expiryRaw).getTime())){ msg.style.color='var(--red)'; msg.textContent='That deadline isn\'t a valid date and time.'; return; }
       if(expiresAtFixed && new Date(expiresAtFixed).getTime() < Date.now()){ msg.style.color='var(--red)'; msg.textContent='That deadline is already in the past.'; return; }
-      if(direct && !assignIds.length){ msg.style.color='var(--red)'; msg.textContent='Tag at least one person to assign it to.'; return; }
+      if(direct && !assignIds.length){ msg.style.color='var(--red)'; msg.textContent='Tick at least one role or person to assign it to.'; return; }
       if(!direct && selectedRoles.length===0 && selectedWorkers.length===0){ msg.style.color='var(--red)'; msg.textContent='Pick at least one role or person it is open to.'; return; }
       this.disabled = true; this.textContent = 'Creating…';
       const questId = uid();
