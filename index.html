@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-01i';
+  const APP_BUILD = '2026-12-01j';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -4185,18 +4185,49 @@
       cacheDrop(K_DAY_TOP);
       await saveDoc(K_DAY_TOP, { v: 2, date: addDaysMY(todayStr(), -1), top: [], builtAt: new Date().toISOString(), reset: true });
 
-      const snap = await db.collection(SUBS_COLLECTION).get();
-      // Ids first: once the submissions are gone there is nothing left to
-      // say which photos belonged to them.
-      const photoIds = snap.docs.map(d => d.id);
-      await Promise.all(snap.docs.map(d => d.ref.delete()));
-      await dropSubPhotos(photoIds);
+      // Submissions and extra-work claims, with their photos.
+      await wipeHistoryBefore(null);
 
       return true;
     }catch(e){
       showFbError('Could not reset the season: ' + e.message);
       return false;
     }
+  }
+
+  // Deletes submissions and extra-work claims sent before a date (Malaysia
+  // time), or all of them when no date is given, with their photos. Goes
+  // round again until a pass finds nothing: a phone that was offline can
+  // deliver a submission while the first pass is still deleting.
+  async function wipeHistoryBefore(beforeDate){
+    const cutoffISO = beforeDate ? new Date(beforeDate + 'T00:00:00+08:00').toISOString() : null;
+    const pick = col => cutoffISO
+      ? db.collection(col).where('submittedAt', '<', cutoffISO).get()
+      : db.collection(col).get();
+    let subs = 0, extra = 0;
+    for(let pass = 0; pass < 3; pass++){
+      const [a, b] = await Promise.all([pick(SUBS_COLLECTION), pick(EXTRA_COLLECTION)]);
+      if(a.empty && b.empty) break;
+      // Ids first: once the documents are gone nothing says which photos were theirs.
+      const subIds = a.docs.map(d => d.id), extraIds = b.docs.map(d => d.id);
+      for(let i = 0; i < a.docs.length; i += 100)
+        await Promise.all(a.docs.slice(i, i + 100).map(d => d.ref.delete()));
+      for(let i = 0; i < b.docs.length; i += 100)
+        await Promise.all(b.docs.slice(i, i + 100).map(d => d.ref.delete()));
+      await dropSubPhotos(subIds);
+      for(let i = 0; i < extraIds.length; i += 100)
+        await Promise.all(extraIds.slice(i, i + 100).map(id =>
+          db.collection(EXTRA_PHOTOS).doc(id).delete().catch(()=>{})));
+      subs += subIds.length; extra += extraIds.length;
+    }
+    return { subs, extra };
+  }
+  async function countHistoryBefore(beforeDate){
+    const cutoffISO = new Date(beforeDate + 'T00:00:00+08:00').toISOString();
+    const [a, b] = await Promise.all([
+      db.collection(SUBS_COLLECTION).where('submittedAt', '<', cutoffISO).get(),
+      db.collection(EXTRA_COLLECTION).where('submittedAt', '<', cutoffISO).get()]);
+    return { subs: a.size, extra: b.size };
   }
 
   // Same idea as resetSeason(), but scoped to a single worker — everyone
@@ -9813,14 +9844,51 @@
       <div class="card" style="margin-top:24px;border:1.5px solid var(--red);">
         <h3 style="color:var(--red);">Danger zone — reset season</h3>
         <div class="help" style="color:var(--red);font-weight:600;">This keeps no record. To end a season normally, use <b>Close season</b> in the Seasons tab, which saves everyone's scores and reports first.</div>
-        <div class="help">Wipes every worker's points balance, every submission (approved, rejected, and pending), every target instance (active, achieved, and failed), every recorded fail, and <strong>every challenger task definition</strong>.</div>
+        <div class="help">Wipes every worker's points balance, every submission (approved, rejected, and pending), every extra-work claim, every target instance (active, achieved, and failed), every recorded fail, and <strong>every challenger task definition</strong>.</div>
         <div class="help" style="color:var(--muted);">Workers, roles, daily task templates, badges, and the rewards catalog are all kept exactly as they are. Challenger tasks are deleted entirely — you'll set up fresh ones for the new season.</div>
         <div class="field"><label>Type <strong>RESET</strong> to confirm</label><input type="text" id="reset-confirm-input" placeholder="RESET"></div>
         <button class="btn btn-red btn-block" id="reset-season-btn" disabled>Reset Season</button>
         <div id="reset-season-msg" style="margin-top:8px;font-size:12.5px;"></div>
+        <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--line);">
+          <div style="font-weight:600;font-size:13.5px;">Clear last season's leftovers</div>
+          <div class="help" style="margin-top:4px;">Removes submissions and extra-work claims sent before this season started, if any are still in the Log. Points already given are not touched.</div>
+          <button class="btn btn-ghost btn-block" id="leftover-check">Check for leftovers</button>
+          <div id="leftover-msg" style="margin-top:8px;font-size:12.5px;"></div>
+        </div>
       </div>
     `;
     document.getElementById('w-joined').value = todayStr();
+
+    document.getElementById('leftover-check').onclick = async function(){
+      const m = document.getElementById('leftover-msg');
+      const start = seasonInfo(await getCurrentSeasonId()).start;
+      if(this.dataset.armed){
+        this.disabled = true; this.textContent = 'Clearing…';
+        try{
+          const r = await wipeHistoryBefore(start);
+          adminLog('Cleared last season\'s leftovers', r.subs + ' submissions, ' + r.extra + ' extra-work claims before ' + start, 'season');
+          m.style.color = 'var(--green)';
+          m.textContent = `Cleared ${r.subs} submission${r.subs===1?'':'s'} and ${r.extra} extra-work claim${r.extra===1?'':'s'} from before ${start}.`;
+        }catch(e){ m.style.color = 'var(--red)'; m.textContent = 'Could not clear — ' + e.message; }
+        delete this.dataset.armed; this.disabled = false; this.textContent = 'Check for leftovers';
+        return;
+      }
+      this.disabled = true; this.textContent = 'Checking…';
+      try{
+        const c = await countHistoryBefore(start);
+        this.disabled = false;
+        if(!c.subs && !c.extra){
+          m.style.color = 'var(--green)'; m.textContent = `Nothing left from before ${start}.`;
+          this.textContent = 'Check for leftovers'; return;
+        }
+        m.style.color = 'var(--ink)';
+        m.textContent = `Found ${c.subs} submission${c.subs===1?'':'s'} and ${c.extra} extra-work claim${c.extra===1?'':'s'} sent before ${start}. Press again to delete them.`;
+        this.dataset.armed = '1'; this.textContent = `Delete ${c.subs + c.extra} leftover${c.subs + c.extra === 1 ? '' : 's'}`;
+      }catch(e){
+        this.disabled = false; this.textContent = 'Check for leftovers';
+        m.style.color = 'var(--red)'; m.textContent = 'Could not check — ' + e.message;
+      }
+    };
 
     document.getElementById('reset-confirm-input').oninput = (e)=>{
       document.getElementById('reset-season-btn').disabled = e.target.value.trim() !== 'RESET';
