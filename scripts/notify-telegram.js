@@ -112,11 +112,17 @@ function pendingSection(subs, extra, nameById) {
 }
 
 // ---- 4. Top earners ----
-// Same rule as the app's "Yesterday's top earner": points earned for work
-// SUBMITTED yesterday, whenever it was approved; entries with no submission
-// time count on the day they were given. Disabled workers left out.
+// Same rule as the app's "Yesterday's top earners": points earned for work
+// SUBMITTED yesterday, whenever it was approved. Yesterday is the WORK day,
+// which runs to 5am the next morning like the daily tasks, so a task sent at
+// 12:30am counts for the day it belonged to. Entries with no submission time
+// count on the day they were given. Disabled workers left out.
+function workDayOf(iso) {
+  const t = new Date(iso).getTime();
+  return isNaN(t) ? '' : new Date(t + 8 * 60 * 60 * 1000 - 5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
 function earnedDay(l) {
-  if (l && l.at) { const d = myDateOf(l.at); if (d) return d; }
+  if (l && l.at) { const d = workDayOf(l.at); if (d) return d; }
   return (l && l.date) || '';
 }
 function topSection(ledger, nameById, activeIds, day) {
