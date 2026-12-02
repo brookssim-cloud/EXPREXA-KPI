@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-02n';
+  const APP_BUILD = '2026-12-02o';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -10792,6 +10792,11 @@
     if(workers.length===0){ el.innerHTML = `<div class="card"><div class="empty">Add workers first, then set targets for them here.</div></div>`; return; }
     const roles = await getRoles();
     el.innerHTML = `
+      <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+        <div><div style="font-weight:700;">🌳 Task tree</div>
+          <div class="help" style="margin:2px 0 0;">Every person's daily tasks, laid out by team, with who approves each one.</div></div>
+        <button class="btn btn-amber btn-sm" id="tt-open" style="white-space:nowrap;">Open task tree</button>
+      </div>
       <div class="toprow"><h2>Holiday closures</h2></div>
       <div class="card">
         <div class="help">Mark a date as closed for whole roles, specific people, or both — e.g. a holiday only some departments observe, or one person on leave. No daily tasks generate for them that day. Adding a closure for a date that's already passed also clears that date's fails and removes any tasks still sitting on their list.</div>
@@ -10959,6 +10964,7 @@
     `;
 
     wireTaskRescue();
+    document.getElementById('tt-open').onclick = () => renderTaskTree(el);
     document.getElementById('rt-scope').onchange = function(){
       const byWorker = this.value === 'worker';
       document.getElementById('rt-role-field').style.display = byWorker ? 'none' : '';
@@ -11932,6 +11938,127 @@
     return updateSub(sub.id, { status:'rejected', reviewedAt: new Date().toISOString(),
       reviewRemark: remark || null, reviewedBy: currentAdminName()
         || (REVIEWING_HEAD && REVIEWING_HEAD.name) || '' }, sub.workerId);
+  }
+
+  // ---- Task tree ----
+  // Who reports to whom, each person's daily tasks, and who approves each
+  // task. A task goes to the person's own head unless it names a reviewer of
+  // its own (a "split" task, e.g. yard work checked by the yard head while
+  // the same person's paperwork goes to the office head). Someone with no
+  // head is approved by admin. Built from the same task list the 7am hand-out
+  // uses, so it shows what people are actually given.
+  let taskTreeFilter = '';
+  async function renderTaskTree(el){
+    el.innerHTML = '<div class="empty">Drawing the tree…</div>';
+    const [workers, library, dismissed] = await Promise.all([getWorkers(), getRoleTemplates(), getDismissed()]);
+    const byId = new Map(workers.map(w => [w.id, w]));
+    const dismissedKeys = new Set((dismissed || []).map(d => d.workerId + '::' + d.templateId));
+    const tasksOf = w => library.filter(t => (t.workerId ? t.workerId === w.id : t.role === w.role)
+        && !dismissedKeys.has(w.id + '::' + t.id))
+      .sort((a,b) => (Number(a.points)||0) - (Number(b.points)||0));
+    const approverOf = (w, t) => {
+      const named = t.reviewerId && byId.get(t.reviewerId);
+      if(named && named.isHead) return { id: named.id, split: named.id !== w.reportsTo };
+      const h = w.reportsTo && byId.get(w.reportsTo);
+      return h ? { id: h.id, split: false } : { id: 'admin', split: false };
+    };
+    // One colour per approver, so a split task stands out at a glance.
+    const PALETTE = ['#2563eb','#0f766e','#b45309','#7c3aed','#be123c','#15803d','#0369a1','#a16207','#9333ea','#c2410c'];
+    const approverIds = [...new Set(workers.filter(w => w.isHead).map(w => w.id))];
+    const colourOf = id => id === 'admin' ? '#1d2433' : PALETTE[approverIds.indexOf(id) % PALETTE.length];
+    const nameOf = id => id === 'admin' ? 'Admin' : ((byId.get(id) || {}).name || 'Unknown');
+    const kids = id => workers.filter(w => (w.reportsTo || null) === id)
+      .sort((a,b) => (b.isHead?1:0) - (a.isHead?1:0) || String(a.name).localeCompare(String(b.name)));
+    const known = new Set(workers.map(w => w.id));
+    const roots = workers.filter(w => !w.reportsTo || !known.has(w.reportsTo))
+      .sort((a,b) => (b.isHead?1:0) - (a.isHead?1:0) || String(a.name).localeCompare(String(b.name)));
+
+    const q = taskTreeFilter.trim().toLowerCase();
+    // A branch is shown when the person, anyone under them, or anyone above
+    // them matches the typed name — so typing a head shows their whole team.
+    const matchesDown = w => String(w.name).toLowerCase().includes(q) || kids(w.id).some(matchesDown);
+    const visible = (w, parentMatched) => !q || parentMatched || matchesDown(w);
+
+    let splitCount = 0, taskCount = 0;
+    const node = (w, depth, parentMatched) => {
+      if(!visible(w, parentMatched)) return '';
+      const selfMatch = q && String(w.name).toLowerCase().includes(q);
+      const tasks = tasksOf(w);
+      const pts = tasks.reduce((a,t) => a + (Number(t.points)||0), 0);
+      const team = kids(w.id);
+      const myApprover = w.reportsTo && byId.get(w.reportsTo) ? w.reportsTo : 'admin';
+      taskCount += tasks.length;
+      const pills = tasks.map(t => {
+        const ap = approverOf(w, t);
+        if(ap.split) splitCount++;
+        const c = colourOf(ap.id);
+        return `<div class="tt-task" style="border-color:${c};">
+          <span class="tt-pts" style="background:${c};">${Number(t.points)||0}</span>
+          <span class="tt-title">${escapeHtml(t.title)}</span>
+          <span class="tt-by" style="color:${c};">${ap.split ? '↗ ' : '✔ '}${escapeHtml(nameOf(ap.id))}${ap.split ? ` <b style="background:${c};">SPLIT</b>` : ''}</span>
+        </div>`;
+      }).join('');
+      return `<div class="tt-node${w.isHead ? ' tt-head' : ''}" style="--c:${colourOf(myApprover)};">
+        <div class="tt-card${selfMatch ? ' tt-hit' : ''}"${w.isHead ? ` style="border-color:${colourOf(w.id)};"` : ''}>
+          <div class="tt-name">${w.isHead ? '<span class="tt-crown" style="background:' + colourOf(w.id) + ';">HEAD</span> ' : ''}${escapeHtml(w.name)}</div>
+          <div class="tt-role">${escapeHtml(w.role || '')} · ${tasks.length} daily task${tasks.length===1?'':'s'} · ${pts} pts${isDoList(w) ? ' · Do list' : ''}</div>
+          ${pills ? `<div class="tt-tasks">${pills}</div>` : '<div class="tt-none">No daily tasks</div>'}
+        </div>
+        ${team.length ? `<div class="tt-kids">${team.map(k => node(k, depth + 1, parentMatched || selfMatch)).join('')}</div>` : ''}
+      </div>`;
+    };
+    const tree = roots.map(w => node(w, 0, false)).join('');
+    const legend = ['admin'].concat(approverIds).map(id =>
+      `<span class="tt-leg"><i style="background:${colourOf(id)};"></i>${escapeHtml(nameOf(id))}</span>`).join('');
+
+    el.innerHTML = `
+      <style>
+        .tt-wrap{position:relative;}
+        .tt-root{display:inline-block;background:#1d2433;color:#fff;font-weight:700;border-radius:10px;padding:8px 14px;margin-bottom:6px;}
+        .tt-node{position:relative;margin:8px 0 0 0;}
+        .tt-kids{margin-left:26px;padding-left:16px;border-left:2px solid var(--line);}
+        .tt-kids > .tt-node::before{content:'';position:absolute;left:-16px;top:22px;width:14px;border-top:2px solid var(--line);}
+        .tt-card{background:#fff;border:1.5px solid var(--line);border-radius:12px;padding:9px 12px;max-width:640px;}
+        .tt-head > .tt-card{border-width:2px;background:#fffdf7;}
+        .tt-hit{box-shadow:0 0 0 3px rgba(245,158,11,.45);}
+        .tt-name{font-weight:700;font-size:14px;}
+        .tt-crown{display:inline-block;color:#fff;font-size:9.5px;letter-spacing:.06em;border-radius:5px;padding:1px 5px;vertical-align:2px;}
+        .tt-role{font-size:11.5px;color:var(--muted);margin-top:1px;}
+        .tt-tasks{display:flex;flex-direction:column;gap:5px;margin-top:8px;}
+        .tt-task{display:flex;align-items:center;gap:8px;border:1px solid;border-left-width:4px;border-radius:8px;padding:4px 8px;font-size:12.5px;background:#fff;}
+        .tt-pts{color:#fff;font-weight:700;font-size:11px;border-radius:6px;min-width:24px;text-align:center;padding:1px 4px;}
+        .tt-title{flex:1;min-width:0;}
+        .tt-by{font-size:11px;font-weight:600;white-space:nowrap;}
+        .tt-by b{color:#fff;border-radius:4px;padding:0 4px;font-size:9.5px;letter-spacing:.04em;}
+        .tt-none{font-size:11.5px;color:var(--muted);margin-top:6px;}
+        .tt-leg{display:inline-flex;align-items:center;gap:5px;font-size:12px;margin:0 12px 4px 0;}
+        .tt-leg i{width:12px;height:12px;border-radius:3px;display:inline-block;}
+        @media print{ .no-print{display:none !important;} .tt-card{break-inside:avoid;} }
+      </style>
+      <div class="no-print" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+        <a class="backlink" href="#" id="tt-back">&lsaquo; Back to Targets</a>
+        <button class="btn btn-ghost btn-sm" id="tt-print">🖨 Print / save as PDF</button>
+      </div>
+      <div class="toprow"><h2>🌳 Task tree</h2></div>
+      <div class="help">${workers.length} people · ${taskCount} daily tasks${splitCount ? ` · <b>${splitCount} split</b> (approved by a head other than the person's own)` : ''}.
+        Each task shows its points and who approves it. Lowest points first, the order they are sent in.</div>
+      <div class="no-print" style="margin:8px 0;">
+        <input type="search" id="tt-search" value="${escapeHtml(taskTreeFilter)}" placeholder="Type a name — a head shows their whole team…"
+          style="width:100%;max-width:420px;padding:10px 12px;border:1.5px solid var(--line);border-radius:10px;font:inherit;font-size:14px;box-sizing:border-box;">
+      </div>
+      <div style="margin:6px 0 10px;"><span style="font-size:11px;font-weight:700;color:var(--muted);margin-right:8px;">APPROVED BY</span>${legend}</div>
+      <div class="tt-wrap">
+        <div class="tt-root">Admin</div>
+        <div class="tt-kids" style="margin-left:14px;">${tree || '<div class="empty">Nobody matches that name.</div>'}</div>
+      </div>`;
+    document.getElementById('tt-back').onclick = e => { e.preventDefault(); renderTargets(); };
+    document.getElementById('tt-print').onclick = () => window.print();
+    const sb = document.getElementById('tt-search');
+    let t0 = null;
+    sb.oninput = () => { clearTimeout(t0); t0 = setTimeout(() => {
+      taskTreeFilter = sb.value; renderTaskTree(el).then(() => {
+        const n = document.getElementById('tt-search'); if(n){ n.focus(); n.setSelectionRange(n.value.length, n.value.length); } });
+    }, 250); };
   }
 
   // ---- Remarks ----
