@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-02c';
+  const APP_BUILD = '2026-12-02d';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -7694,6 +7694,9 @@
 
     wireBuildTag();
     fillDayTop('wp-daytop', worker.id);
+    // If nobody has refreshed the scores yet this morning, this phone does it
+    // in the background; the new score shows on the next open.
+    setTimeout(() => refreshScoresIfDue(null), 4000);
     // Leaving the dashboard signs this person out of the tab. Without
     // this they stayed unlocked, so on a shared phone the next person could
     // reach their tasks through a #worker&wid= link with no PIN.
@@ -8380,6 +8383,8 @@
     try{
       await generateDailyTargets();
       if(bar) bar.style.display = 'none';
+      // After the day's tasks and yesterday's fails are in place.
+      refreshScoresIfDue(30);
       // Repaint whatever they are looking at, in case generation changed it.
       const tab = document.querySelector('.tab.active');
       if(tab) await renderView(tab.dataset.view);
@@ -13698,6 +13703,30 @@
       // rather than whatever was published last.
       await publishScoreRanks(rows, 'season');
     }catch(e){ console.error('Could not refresh scores:', e); }
+  }
+
+  // Keeps the score workers see up to date without anyone opening the
+  // Scores tab. Two triggers, both cheap when nothing is due:
+  //   - every morning: the first device to open the app after 7am (an admin,
+  //     the scheduled 7am job, or a worker's phone) saves new scores, so
+  //     yesterday's approvals and misses are in them;
+  //   - through the day: an admin opening the app saves new scores if the
+  //     last ones are more than 30 minutes old, so approvals show up soon.
+  // One small read to check; the full sum only runs when it is due.
+  let _scoreAutoRan = 0;
+  async function refreshScoresIfDue(maxAgeMinutes){
+    if(Date.now() - _scoreAutoRan < 5 * 60000) return false;   // once per tab, give or take
+    try{
+      const r = await getScoreRanks();
+      const last = r && r.updatedAt ? Date.parse(r.updatedAt) : 0;
+      const morning = Date.parse(todayStr() + 'T07:00:00+08:00');
+      const dueMorning = Date.now() >= morning && last < morning;
+      const dueAge = maxAgeMinutes != null && Date.now() - last > maxAgeMinutes * 60000;
+      if(!dueMorning && !dueAge) return false;
+      _scoreAutoRan = Date.now();
+      await recomputeAndPublishScores();
+      return true;
+    }catch(e){ console.error('Automatic score refresh skipped:', e); return false; }
   }
 
   async function publishScoreRanks(rows, periodKey){
