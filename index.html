@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-02j';
+  const APP_BUILD = '2026-12-02k';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -6560,6 +6560,27 @@
       <div data-remark-msg="${id}" style="font-size:11.5px;margin-top:4px;"></div>
     </div>`;
   }
+  // What the worker sent: their note, and the photo on a tap (photos live in
+  // their own documents, so each one is fetched only when asked for).
+  function sentWorkHtml(sub, mine){
+    const note = sub.note ? `<div style="font-size:12px;margin-top:4px;color:var(--ink);">📝 ${mine ? 'Your note · Nota anda' : 'Note'}: ${escapeHtml(sub.note)}</div>` : '';
+    const pic = sub.hasPhoto === false ? '' :
+      `<button type="button" class="btn btn-ghost btn-sm" data-sent-photo="${escapeHtml(sub.id)}" style="margin-top:5px;padding:3px 10px;font-size:12px;">📷 ${mine ? 'Your photo · Gambar anda' : 'View photo'}</button>`;
+    return note + pic;
+  }
+  function wireSentPhotos(root){
+    root.querySelectorAll('[data-sent-photo]').forEach(btn => {
+      btn.onclick = async () => {
+        const label = btn.textContent;
+        btn.disabled = true; btn.textContent = 'Loading… · Memuat…';
+        const photo = await getSubPhoto(btn.dataset.sentPhoto);
+        btn.disabled = false; btn.textContent = label;
+        if(photo) openLightbox(photo);
+        else { btn.textContent = 'No photo · Tiada gambar'; btn.disabled = true; }
+      };
+    });
+  }
+
   // One card listing every remark still waiting for this worker's reply,
   // at the top of their task list, whatever kind of task it was.
   function replyCardHtml(waiting){
@@ -6574,12 +6595,14 @@
         <div style="padding:10px 0 4px;border-top:1px solid var(--line);margin-top:10px;">
           <div style="font-size:13px;font-weight:600;">${escapeHtml(s.remarkTask || 'Task')}</div>
           <div style="font-size:11px;color:var(--muted);">${escapeHtml(kindLabel[s.remarkKind] || '')}${s.remarkDay ? ' · ' + escapeHtml(s.remarkDay) : ''}${s.reviewedBy ? ' · ' + escapeHtml(s.reviewedBy) : ''}</div>
-          <div style="font-size:13px;margin-top:5px;color:var(--green);">💬 ${escapeHtml(s.reviewRemark)}</div>
+          ${sentWorkHtml(s, true)}
+          <div style="font-size:13px;margin-top:6px;color:var(--green);">💬 ${escapeHtml(s.reviewRemark)}</div>
           ${replyBoxHtml(s)}
         </div>`).join('')}
     </div>`;
   }
   function wireReplyBoxes(root, onDone){
+    wireSentPhotos(root);
     root.querySelectorAll('[data-remark-ok]').forEach(btn => {
       btn.onclick = async () => {
         const id = btn.dataset.remarkOk;
@@ -11911,6 +11934,7 @@
             isWaiting ? 'waiting ' + ago(r.reviewedAt) : 'replied ' + when(r.remarkReplyAt)}</div>
         </div>
         <div style="font-size:12.5px;color:var(--muted);margin-top:1px;">${escapeHtml(r.remarkTask || 'Task')}${r.remarkDay ? ' · ' + escapeHtml(r.remarkDay) : ''}</div>
+        ${sentWorkHtml(r, false)}
         <div style="font-size:13px;margin-top:5px;color:var(--amber-dark);">💬 ${escapeHtml(r.reviewRemark || '')}
           <span style="font-size:11px;color:var(--muted);">— ${escapeHtml(r.reviewedBy || '')}${r.reviewedAt ? ', ' + when(r.reviewedAt) : ''}</span></div>
         ${isWaiting ? '' : `<div style="font-size:13px;margin-top:4px;color:#2563eb;">↩ ${escapeHtml(r.remarkReply)}</div>`}
@@ -11931,6 +11955,7 @@
         ${replied.length ? replied.slice(0, 100).map(r => card(r, false)).join('') : '<div class="empty" style="padding:10px 0;">No replies yet.</div>'}
       </div>`;
     document.getElementById('rm-who').onchange = function(){ remarksWho = this.value; renderRemarks(); };
+    wireSentPhotos(el);
   }
 
   // ---- Review ----
