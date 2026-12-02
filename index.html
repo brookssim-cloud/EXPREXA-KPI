@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-02d';
+  const APP_BUILD = '2026-12-02f';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -1532,7 +1532,7 @@
   // owner always sees everything.
   const ADMIN_TABS = [
     ['leaderboard','Leaderboard'], ['workers','Workers'], ['targets','Targets'],
-    ['sidequests','Challenger Tasks'], ['review','Review'], ['log','Log'],
+    ['sidequests','Challenger Tasks'], ['review','Review'], ['remarks','Remarks'], ['log','Log'],
     ['rewards','Rewards'], ['badges','Badges'], ['scores','Scores'],
     ['seasons','Seasons'], ['hell','Hell Mode'] ];
   const tabsOf = a => (a && Array.isArray(a.tabs) && a.tabs.length) ? a.tabs.slice() : null;
@@ -6962,18 +6962,16 @@
       subs.filter(s => s.workerId === worker.id && s.status === 'approved' && s.reviewRemark)
           .map(s => s.targetId)
     );
-    // Remarks now stay until the worker clears them, whatever day they were
-    // approved. Approvals from before that (no remarkUnread flag) keep the
-    // old rule: until 5am the morning after.
+    // An approved task stays only while its remark is waiting for the
+    // worker's reply (approvals from build 2026-12-02f on). Remarks from
+    // before that are not brought back.
     const unreadTargetIds = new Set(
-      subs.filter(s => s.workerId === worker.id && s.status === 'approved' && s.reviewRemark && s.remarkUnread === true)
+      subs.filter(s => s.workerId === worker.id && s.status === 'approved' && s.reviewRemark && s.remarkUnread === true && s.replyRequired === true)
           .map(s => s.targetId)
     );
     const myApprovedToday = targets
       .filter(t=>t.workerId===worker.id && t.status==='achieved'
-        && (unreadTargetIds.has(t.id)
-          || (visibleApprovalDays.includes(t.achievedAt) && remarkedTargetIds.has(t.id)
-              && !subs.some(s => s.targetId === t.id && s.remarkUnread === false))))
+        && unreadTargetIds.has(t.id))
       .sort((a,b)=> String(b.achievedAt||'').localeCompare(String(a.achievedAt||'')) || b.points - a.points);
     const myTargets = myActiveTargets.concat(myApprovedToday);
     const mySubs = subs.filter(s=>s.workerId===worker.id);
@@ -6987,7 +6985,20 @@
     const myDailyToday = targets.filter(t=> t.workerId===worker.id && t.isDaily && t.createdAt===todayStr_);
     const pointTiers = [...new Set(myDailyToday.map(t=>t.points))].sort((a,b)=>a-b);
     const hasBeenSubmitted = (t) => t.status==='achieved' || mySubs.some(s=>s.targetId===t.id);
+    // A remark left when approving needs a written reply before the same
+    // task can be sent again. Matched by template (the same daily task on a
+    // later day), or by title for tasks with no template.
+    const taskKey = x => x.templateId ? 'tpl:' + x.templateId : 'title:' + String(x.title || '').trim().toLowerCase();
+    const awaitingReply = new Map();   // task key -> the remarked target
+    mySubs.filter(s => s.status === 'approved' && s.reviewRemark && s.remarkUnread === true && s.replyRequired === true).forEach(s => {
+      const rt = targets.find(x => x.id === s.targetId);
+      if(rt && rt.isDaily) awaitingReply.set(taskKey(rt), rt);
+    });
     function lockInfoFor(t){
+      if(t.isDaily && t.status === 'active'){
+        const r = awaitingReply.get(taskKey(t));
+        if(r && r.id !== t.id) return { locked:true, needsReply:true, replyOn: r };
+      }
       if(!t.isDaily || t.createdAt!==todayStr_) return { locked:false };
       const myTier = pointTiers.indexOf(t.points);
       const earlierTierTasks = myDailyToday.filter(x => pointTiers.indexOf(x.points) < myTier);
@@ -7502,7 +7513,9 @@
         ? `<div style="font-size:10.5px;color:var(--green);margin-top:2px;">✓ Submitted in time — waiting for review</div>`
         : (t.status==='active' && t.expiresAt && !isExpired
           ? `<div style="font-size:10.5px;color:var(--muted);margin-top:2px;">⏱ Submit before ${new Date(t.expiresAt).toLocaleString()}</div>` : '');
-      const lockNote = lockInfo.locked
+      const lockNote = lockInfo.needsReply
+        ? `<div style="font-size:10.5px;color:var(--amber-dark);margin-top:2px;">🔒 Reply to the remark on this task first (${escapeHtml(taskDayLabel(lockInfo.replyOn) || "earlier")}) · Balas catatan pada tugasan ini dahulu</div>`
+        : lockInfo.locked
         ? `<div style="font-size:10.5px;color:var(--amber-dark);margin-top:2px;">🔒 Submit "${escapeHtml(lockInfo.waitingOn[0])}"${lockInfo.waitingOn.length>1 ? ` (and ${lockInfo.waitingOn.length-1} other lower-point task${lockInfo.waitingOn.length>2?'s':''})` : ''} first</div>` : '';
 
       return `
@@ -7523,22 +7536,44 @@
             <div class="target-pts">+${t.points} pts</div>
           </div>
           ${canSubmit ? `<div class="target-actions"><button class="btn btn-amber btn-sm" data-submit="${t.id}">${needsPhoto ? 'Submit Proof Photo' : 'Mark Complete'}</button></div>` : ''}
-          ${t.status==='achieved' && lastSub && lastSub.status==='approved' && lastSub.reviewRemark
-            ? `<div class="target-actions"><button class="btn btn-ghost btn-sm" data-remark-ok="${escapeHtml(lastSub.id)}" data-remark-target="${t.id}">Got it · Faham ✓</button></div>` : ''}
+          ${t.status==='achieved' && lastSub && lastSub.status==='approved' && lastSub.reviewRemark && lastSub.replyRequired === true && lastSub.remarkUnread === true
+            ? `<div class="remark-reply" style="margin-top:8px;">
+                <textarea data-remark-text="${escapeHtml(lastSub.id)}" rows="2"
+                  placeholder="Reply to the remark — what you will do / Balas catatan — apa yang akan anda buat"
+                  style="width:100%;font:inherit;font-size:13px;padding:8px 10px;border:1.5px solid var(--line);border-radius:9px;resize:vertical;box-sizing:border-box;"></textarea>
+                <div class="target-actions" style="margin-top:6px;">
+                  <button class="btn btn-primary btn-sm" data-remark-ok="${escapeHtml(lastSub.id)}" data-remark-target="${t.id}">Send reply · Hantar balasan</button>
+                </div>
+                <div data-remark-msg="${escapeHtml(lastSub.id)}" style="font-size:11.5px;margin-top:4px;"></div>
+              </div>` : ''}
           <div id="submit-form-${t.id}"></div>
         </div>`;
     }).join('') + `</div>`;
 
     const myTargetMap = {}; listTargets.forEach(t=> myTargetMap[t.id]=t);
-    // "Got it": the remark has been read, so the approved task can go.
+    // Reply to a remark: a written answer, not just a tap. Sending it clears
+    // the approved task from the list and unlocks the same task on later days.
     tEl.querySelectorAll('[data-remark-ok]').forEach(btn => {
       btn.onclick = async () => {
-        btn.disabled = true;
+        const id = btn.dataset.remarkOk;
+        const box = tEl.querySelector(`[data-remark-text="${CSS.escape(id)}"]`);
+        const msg = tEl.querySelector(`[data-remark-msg="${CSS.escape(id)}"]`);
+        const text = box ? box.value.trim() : '';
+        if(text.length < 5){
+          if(msg){ msg.style.color = 'var(--red)'; msg.textContent = 'Please write a short reply first. / Sila tulis balasan ringkas dahulu.'; }
+          if(box) box.focus();
+          return;
+        }
+        btn.disabled = true; btn.textContent = 'Sending… · Menghantar…';
         try{
-          await db.collection(SUBS_COLLECTION).doc(btn.dataset.remarkOk).update({ remarkUnread: false, remarkReadAt: new Date().toISOString() });
-          const item = btn.closest('.target-item');
-          if(item) item.remove();
-        }catch(e){ btn.disabled = false; alert('Could not clear it — try again. / Tidak dapat dikosongkan — cuba lagi.'); }
+          const at = new Date().toISOString();
+          await db.collection(SUBS_COLLECTION).doc(id).update({
+            remarkUnread: false, remarkReadAt: at, remarkReply: text.slice(0, 500), remarkReplyAt: at });
+          renderWorkerDashboard(body, worker);
+        }catch(e){
+          btn.disabled = false; btn.textContent = 'Send reply · Hantar balasan';
+          if(msg){ msg.style.color = 'var(--red)'; msg.textContent = 'Could not send — try again. / Tidak dapat dihantar — cuba lagi.'; }
+        }
       };
     });
     // Tap the title to show the Malay, tap again to put it away. Bound
@@ -8285,6 +8320,7 @@
           <div class="view" id="view-targets"></div>
           <div class="view" id="view-sidequests"></div>
           <div class="view" id="view-review"></div>
+          <div class="view" id="view-remarks"></div>
           <div class="view" id="view-log"></div>
           <div class="view" id="view-rewards"></div>
           <div class="view" id="view-badges"></div>
@@ -8409,6 +8445,7 @@
     if(name==='targets') renderTargets();
     if(name==='sidequests') renderSideQuestsAdmin();
     if(name==='review') renderReview();
+    if(name==='remarks') renderRemarks();
     if(name==='log') renderLog();
     if(name==='rewards') renderRewards();
     if(name==='badges') renderBadgesAdmin();
@@ -11611,7 +11648,7 @@
     // the points a second time would silently inflate their balance.
     if(t.status === 'achieved'){
       if(submissionId){
-        await updateSub(submissionId, { status:'approved', reviewedAt: new Date().toISOString(), duplicateOf: t.id, reviewRemark: remark || null }, t.workerId);
+        await updateSub(submissionId, Object.assign({ status:'approved', reviewedAt: new Date().toISOString(), duplicateOf: t.id, reviewRemark: remark || null }, replyAsk(t, remark)), t.workerId);
       }
       return true;   // already approved — the submission is closed out
     }
@@ -11657,7 +11694,7 @@
       return false;
     }
     if(submissionId){
-      await updateSub(submissionId, { status:'approved', reviewedAt: new Date().toISOString(), reviewRemark: remark || null }, t.workerId);
+      await updateSub(submissionId, Object.assign({ status:'approved', reviewedAt: new Date().toISOString(), reviewRemark: remark || null }, replyAsk(t, remark)), t.workerId);
     }
 
     // A task can be failed at its deadline and then approved afterwards, when
@@ -11742,12 +11779,75 @@
     return true;
   }
 
+  // An approval with a remark asks the worker for a written reply (from build
+  // 2026-12-02f on; remarks left before that are not brought back). The task
+  // name and day go with it, so the Remarks tab can list it even after the
+  // task itself has been archived.
+  function replyAsk(t, remark){
+    if(!remark || !String(remark).trim()) return {};
+    return { replyRequired: true, remarkTask: t.title || '', remarkDay: t.createdAt || '' };
+  }
+
   // Sending a day back. Nothing is marked and nothing is paid; the jobs stay
   // open so they can be fixed and sent up again before the list closes.
   async function rejectDoListDay(sub, remark){
     return updateSub(sub.id, { status:'rejected', reviewedAt: new Date().toISOString(),
       reviewRemark: remark || null, reviewedBy: currentAdminName()
         || (REVIEWING_HEAD && REVIEWING_HEAD.name) || '' }, sub.workerId);
+  }
+
+  // ---- Remarks ----
+  // Every approval left with a remark, and what the worker wrote back:
+  // first the ones still waiting for a reply, then the replies, newest first.
+  let remarksWho = '';
+  async function renderRemarks(){
+    const el = document.getElementById('view-remarks');
+    el.innerHTML = '<div class="empty">Loading…</div>';
+    let rows = [], workers = [];
+    try{
+      const [snap, ws] = await Promise.all([
+        db.collection(SUBS_COLLECTION).where('replyRequired', '==', true).limit(500).get(),
+        getAllWorkers()]);
+      rows = snap.docs.map(d => d.data()); workers = ws;
+    }catch(e){ el.innerHTML = `<div class="card"><div class="empty">Could not load remarks — ${escapeHtml(e.message)}</div></div>`; return; }
+    const nameOf = id => (workers.find(w => w.id === id) || {}).name || 'Unknown worker';
+    const people = [...new Set(rows.map(r => r.workerId))].sort((a,b) => nameOf(a).localeCompare(nameOf(b)));
+    const shown = rows.filter(r => !remarksWho || r.workerId === remarksWho);
+    const waiting = shown.filter(r => r.remarkUnread === true)
+      .sort((a,b) => String(a.reviewedAt||'').localeCompare(String(b.reviewedAt||'')));
+    const replied = shown.filter(r => r.remarkReply)
+      .sort((a,b) => String(b.remarkReplyAt||'').localeCompare(String(a.remarkReplyAt||'')));
+    const when = iso => iso ? new Date(iso).toLocaleString('en-MY', { timeZone:'Asia/Kuala_Lumpur', day:'numeric', month:'short', hour:'numeric', minute:'2-digit' }) : '';
+    const ago = iso => { const h = Math.floor((Date.now() - Date.parse(iso)) / 3600000);
+      return isNaN(h) ? '' : h < 1 ? 'under an hour' : h < 48 ? h + ' h' : Math.floor(h / 24) + ' days'; };
+    const card = (r, isWaiting) => `
+      <div class="ledger-row" style="display:block;padding:10px 0;">
+        <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline;">
+          <div style="font-weight:700;">${escapeHtml(nameOf(r.workerId))}</div>
+          <div style="font-size:11px;color:${isWaiting ? 'var(--red)' : 'var(--muted)'};white-space:nowrap;">${
+            isWaiting ? 'waiting ' + ago(r.reviewedAt) : 'replied ' + when(r.remarkReplyAt)}</div>
+        </div>
+        <div style="font-size:12.5px;color:var(--muted);margin-top:1px;">${escapeHtml(r.remarkTask || 'Task')}${r.remarkDay ? ' · ' + escapeHtml(r.remarkDay) : ''}</div>
+        <div style="font-size:13px;margin-top:5px;color:var(--amber-dark);">💬 ${escapeHtml(r.reviewRemark || '')}
+          <span style="font-size:11px;color:var(--muted);">— ${escapeHtml(r.reviewedBy || '')}${r.reviewedAt ? ', ' + when(r.reviewedAt) : ''}</span></div>
+        ${isWaiting ? '' : `<div style="font-size:13px;margin-top:4px;color:#2563eb;">↩ ${escapeHtml(r.remarkReply)}</div>`}
+      </div>`;
+    el.innerHTML = `
+      <div class="toprow"><h2>Remarks</h2></div>
+      <div class="help">Approvals you left a remark on. The worker writes a reply before they can send the same task again.</div>
+      <div class="field" style="max-width:320px;">
+        <select id="rm-who"><option value="">Everyone</option>${people.map(id =>
+          `<option value="${escapeHtml(id)}" ${id === remarksWho ? 'selected' : ''}>${escapeHtml(nameOf(id))}</option>`).join('')}</select>
+      </div>
+      <div class="card">
+        <h3 style="margin-bottom:2px;">Waiting for a reply <span style="color:var(--red);">${waiting.length}</span></h3>
+        ${waiting.length ? waiting.map(r => card(r, true)).join('') : '<div class="empty" style="padding:10px 0;">Nobody is waiting to reply.</div>'}
+      </div>
+      <div class="card">
+        <h3 style="margin-bottom:2px;">Replies <span style="color:var(--muted);">${replied.length}</span></h3>
+        ${replied.length ? replied.slice(0, 100).map(r => card(r, false)).join('') : '<div class="empty" style="padding:10px 0;">No replies yet.</div>'}
+      </div>`;
+    document.getElementById('rm-who').onchange = function(){ remarksWho = this.value; renderRemarks(); };
   }
 
   // ---- Review ----
@@ -12283,7 +12383,7 @@
           <td class="mono">${todayStrFromDate(dt)}</td>
           <td class="mono">${dt.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}</td>
           <td><span class="badge ${badgeClass[s.status]||''}">${s.status}</span></td>
-          <td>${s.note ? escapeHtml(s.note) : '<span style="color:var(--muted);">—</span>'}${s.reviewRemark ? `<br><span style="font-size:10.5px;color:var(--amber-dark);">💬 ${escapeHtml(s.reviewRemark)}</span>` : ''}${s.reviewedBy ? `<br><span style="font-size:10.5px;color:var(--muted);">reviewed by ${escapeHtml(s.reviewedBy)}</span>` : ''}</td>
+          <td>${s.note ? escapeHtml(s.note) : '<span style="color:var(--muted);">—</span>'}${s.reviewRemark ? `<br><span style="font-size:10.5px;color:var(--amber-dark);">💬 ${escapeHtml(s.reviewRemark)}</span>` : ''}${s.remarkReply ? `<br><span style="font-size:10.5px;color:var(--blue,#2563eb);">↩ Reply: ${escapeHtml(s.remarkReply)}</span>` : (s.replyRequired === true && s.remarkUnread === true ? `<br><span style="font-size:10.5px;color:var(--red);">↩ No reply yet</span>` : '')}${s.reviewedBy ? `<br><span style="font-size:10.5px;color:var(--muted);">reviewed by ${escapeHtml(s.reviewedBy)}</span>` : ''}</td>
         </tr>`;
     }).join('');
     fillLazyPhotos(tbody);
