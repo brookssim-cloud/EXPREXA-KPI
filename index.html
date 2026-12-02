@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-02f';
+  const APP_BUILD = '2026-12-02j';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -6323,6 +6323,7 @@
     const recent = mine.slice().sort((a,b) => String(b.submittedAt||'').localeCompare(String(a.submittedAt||''))).slice(0, 5);
     const statusOf = c => c.status === 'approved'
       ? `<span style="color:var(--green);font-weight:700;">Approved · Diluluskan · +${c.points} pts</span>`
+        + (c.remark ? `<div class="help" style="margin-top:3px;">💬 ${escapeHtml(c.remark)}</div>` : '')
       : c.status === 'rejected'
       ? `<span style="color:var(--red);font-weight:700;">Not approved · Tidak diluluskan</span>`
         + (c.remark ? `<div class="help" style="margin-top:3px;">${escapeHtml(c.remark)}</div>` : '')
@@ -6447,7 +6448,7 @@
   // Approve: the points first, then the claim. The ledger entry carries the
   // claim's id, so if marking the claim fails and it is approved again, the
   // second award is recognised as the same one and not paid twice.
-  async function approveExtraClaim(id){
+  async function approveExtraClaim(id, remark){
     const ref = db.collection(EXTRA_COLLECTION).doc(id);
     const d = await ref.get();
     if(!d.exists) throw new Error('This claim is no longer on file.');
@@ -6460,7 +6461,8 @@
       kind: 'extra', extraId: c.id, extraDate: c.activityDate || '' }]);
     if(ok === false) throw new Error('Could not add the points — nothing was changed.');
     await ref.update({ status: 'approved', points: pts, reviewedAt: new Date().toISOString(),
-      reviewedBy: (CURRENT_ADMIN && CURRENT_ADMIN.name) || 'admin' });
+      reviewedBy: (CURRENT_ADMIN && CURRENT_ADMIN.name) || 'admin',
+      ...(remark ? { remark } : {}) });
   }
   async function rejectExtraClaim(id, remark){
     const ref = db.collection(EXTRA_COLLECTION).doc(id);
@@ -6509,7 +6511,9 @@
     };
     listEl.querySelectorAll('[data-xw-approve]').forEach(b => b.onclick = async () => {
       b.disabled = true; b.textContent = 'Approving…';
-      try{ await approveExtraClaim(b.dataset.xwApprove); done(b.dataset.xwApprove); }
+      const rEl = document.getElementById('xw-remark-' + b.dataset.xwApprove);
+      const remark = rEl ? rEl.value.trim() : '';
+      try{ await approveExtraClaim(b.dataset.xwApprove, remark); done(b.dataset.xwApprove); }
       catch(e){ b.disabled = false; b.textContent = 'Approve'; alert('Could not approve: ' + e.message); }
     });
     listEl.querySelectorAll('[data-xw-reject]').forEach(b => b.onclick = async () => {
@@ -6540,6 +6544,77 @@
   // The worker's own record of help given outside office hours. They log it,
   // their head approves it, the points go to rewards. Nothing here feeds the
   // performance score — see the note on AH_OFFICE_START.
+  // ---- Replying to a remark ----
+  // The box under an approved task (or Problem solver entry) whose remark
+  // asks for a written reply, and the old one-tap "Got it" for the ones that
+  // don't (make-up tasks).
+  function replyBoxHtml(sub){
+    const id = escapeHtml(sub.id);
+    return `<div class="remark-reply" style="margin-top:8px;">
+      <textarea data-remark-text="${id}" rows="2"
+        placeholder="Reply to the remark — what you will do / Balas catatan — apa yang akan anda buat"
+        style="width:100%;font:inherit;font-size:13px;padding:8px 10px;border:1.5px solid var(--line);border-radius:9px;resize:vertical;box-sizing:border-box;"></textarea>
+      <div class="target-actions" style="margin-top:6px;">
+        <button class="btn btn-primary btn-sm" data-remark-ok="${id}">Send reply · Hantar balasan</button>
+      </div>
+      <div data-remark-msg="${id}" style="font-size:11.5px;margin-top:4px;"></div>
+    </div>`;
+  }
+  // One card listing every remark still waiting for this worker's reply,
+  // at the top of their task list, whatever kind of task it was.
+  function replyCardHtml(waiting){
+    if(!waiting || !waiting.length) return '';
+    const kindLabel = { daily:'Daily · Harian', weekly:'Weekly · Mingguan', challenger:'Challenger',
+      problem:'Problem solver · Penyelesai masalah' };
+    return `<div class="card" style="border:1.5px solid #E8B44A;background:#FFFBEF;">
+      <div style="font-weight:700;font-size:14px;">💬 Reply to your remarks · Balas catatan anda</div>
+      <div class="help" style="margin-top:2px;">Write a short reply to each one. Daily and weekly tasks with a remark can't be sent again until you reply.
+        <span style="color:#0f766e;">Tulis balasan ringkas untuk setiap satu. Tugasan harian dan mingguan tidak boleh dihantar semula sehingga anda membalas.</span></div>
+      ${waiting.slice().sort((a,b) => String(a.reviewedAt||'').localeCompare(String(b.reviewedAt||''))).map(s => `
+        <div style="padding:10px 0 4px;border-top:1px solid var(--line);margin-top:10px;">
+          <div style="font-size:13px;font-weight:600;">${escapeHtml(s.remarkTask || 'Task')}</div>
+          <div style="font-size:11px;color:var(--muted);">${escapeHtml(kindLabel[s.remarkKind] || '')}${s.remarkDay ? ' · ' + escapeHtml(s.remarkDay) : ''}${s.reviewedBy ? ' · ' + escapeHtml(s.reviewedBy) : ''}</div>
+          <div style="font-size:13px;margin-top:5px;color:var(--green);">💬 ${escapeHtml(s.reviewRemark)}</div>
+          ${replyBoxHtml(s)}
+        </div>`).join('')}
+    </div>`;
+  }
+  function wireReplyBoxes(root, onDone){
+    root.querySelectorAll('[data-remark-ok]').forEach(btn => {
+      btn.onclick = async () => {
+        const id = btn.dataset.remarkOk;
+        const box = root.querySelector(`[data-remark-text="${CSS.escape(id)}"]`);
+        const msg = root.querySelector(`[data-remark-msg="${CSS.escape(id)}"]`);
+        const text = box ? box.value.trim() : '';
+        if(text.length < 5){
+          if(msg){ msg.style.color = 'var(--red)'; msg.textContent = 'Please write a short reply first. / Sila tulis balasan ringkas dahulu.'; }
+          if(box) box.focus();
+          return;
+        }
+        btn.disabled = true; btn.textContent = 'Sending… · Menghantar…';
+        try{
+          const at = new Date().toISOString();
+          await db.collection(SUBS_COLLECTION).doc(id).update({
+            remarkUnread: false, remarkReadAt: at, remarkReply: text.slice(0, 500), remarkReplyAt: at });
+          onDone && onDone();
+        }catch(e){
+          btn.disabled = false; btn.textContent = 'Send reply · Hantar balasan';
+          if(msg){ msg.style.color = 'var(--red)'; msg.textContent = 'Could not send — try again. / Tidak dapat dihantar — cuba lagi.'; }
+        }
+      };
+    });
+    root.querySelectorAll('[data-remark-ack]').forEach(btn => {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        try{
+          await db.collection(SUBS_COLLECTION).doc(btn.dataset.remarkAck).update({ remarkUnread: false, remarkReadAt: new Date().toISOString() });
+          const item = btn.closest('.target-item');
+          if(item) item.remove();
+        }catch(e){ btn.disabled = false; alert('Could not clear it — try again. / Tidak dapat dikosongkan — cuba lagi.'); }
+      };
+    });
+  }
+
   async function renderAfterHours(host, body, worker, myEntries, mySubs){
     if(!host) return;
     const settings = await getSettings();
@@ -6552,7 +6627,11 @@
 
     const statusLabel = t => {
       const sub = mySubs.find(s => s.targetId === t.id);
-      if(t.status === 'achieved') return `<span style="color:var(--green);font-weight:700;">Approved · Diluluskan · +${t.points} pts</span>`;
+      if(t.status === 'achieved') return `<span style="color:var(--green);font-weight:700;">Approved · Diluluskan · +${t.points} pts</span>`
+        + (sub && sub.reviewRemark ? `<div style="font-size:11.5px;margin-top:3px;color:var(--green);">💬 ${escapeHtml(sub.reviewRemark)}</div>` : '')
+        + (sub && sub.replyRequired === true && sub.remarkUnread === true
+            ? `<div style="font-size:11.5px;margin-top:2px;color:var(--amber-dark);">↑ Reply to this remark at the top of My targets · Balas di bahagian atas</div>`
+          : sub && sub.remarkReply ? `<div style="font-size:11.5px;margin-top:2px;color:#2563eb;">↩ ${escapeHtml(sub.remarkReply)}</div>` : '');
       if(sub && sub.status === 'rejected') return `<span style="color:var(--red);font-weight:700;">Not approved · Tidak diluluskan</span>`
         + (sub.reviewRemark ? `<div class="help" style="margin-top:3px;">${escapeHtml(sub.reviewRemark)}</div>` : '');
       return `<span style="color:var(--muted);font-weight:700;">Waiting for admin · Menunggu admin</span>`;
@@ -6560,9 +6639,10 @@
     // The five most recent. The list is on the worker's main screen above
     // the reminder card, and a long one pushes everything else off the
     // phone; what is older than that belongs in their history, not here.
-    const recent = (myEntries || [])
-      .slice().sort((a,b) => String(b.ahAt || '').localeCompare(String(a.ahAt || '')))
-      .slice(0, 5);
+    // Anything still waiting for the worker's reply stays listed, however old.
+    const needsReply = t => mySubs.some(s => s.targetId === t.id && s.replyRequired === true && s.remarkUnread === true);
+    const sorted = (myEntries || []).slice().sort((a,b) => String(b.ahAt || '').localeCompare(String(a.ahAt || '')));
+    const recent = sorted.filter(needsReply).concat(sorted.filter(t => !needsReply(t)).slice(0, 5));
 
     host.innerHTML = `
       <!-- Tap the English to show the Malay, the same as a daily task's title. -->
@@ -6966,12 +7046,16 @@
     // worker's reply (approvals from build 2026-12-02f on). Remarks from
     // before that are not brought back.
     const unreadTargetIds = new Set(
-      subs.filter(s => s.workerId === worker.id && s.status === 'approved' && s.reviewRemark && s.remarkUnread === true && s.replyRequired === true)
+      subs.filter(s => s.workerId === worker.id && s.status === 'approved' && s.reviewRemark && s.remarkUnread === true
+                && s.remarkAck === true)
           .map(s => s.targetId)
     );
+    // Make-up tasks show their remark the way Do list days and extra work
+    // do: on the task, until the list moves on at 5am, with nothing to tap.
     const myApprovedToday = targets
       .filter(t=>t.workerId===worker.id && t.status==='achieved'
-        && unreadTargetIds.has(t.id))
+        && (unreadTargetIds.has(t.id)
+          || (t.isRevived && visibleApprovalDays.includes(t.achievedAt) && remarkedTargetIds.has(t.id))))
       .sort((a,b)=> String(b.achievedAt||'').localeCompare(String(a.achievedAt||'')) || b.points - a.points);
     const myTargets = myActiveTargets.concat(myApprovedToday);
     const mySubs = subs.filter(s=>s.workerId===worker.id);
@@ -6988,14 +7072,22 @@
     // A remark left when approving needs a written reply before the same
     // task can be sent again. Matched by template (the same daily task on a
     // later day), or by title for tasks with no template.
-    const taskKey = x => x.templateId ? 'tpl:' + x.templateId : 'title:' + String(x.title || '').trim().toLowerCase();
-    const awaitingReply = new Map();   // task key -> the remarked target
-    mySubs.filter(s => s.status === 'approved' && s.reviewRemark && s.remarkUnread === true && s.replyRequired === true).forEach(s => {
+    // Worked out from the submission, not the task record: a finished task
+    // leaves the live list two days after approval, and the lock must hold
+    // until the reply is written however long that takes.
+    const taskKey = remarkKeyOf;
+    const awaitingReply = new Map();   // task key -> the submission waiting for a reply
+    const replyWaiting = mySubs.filter(s => s.status === 'approved' && s.reviewRemark
+      && s.remarkUnread === true && s.replyRequired === true);
+    replyWaiting.forEach(s => {
       const rt = targets.find(x => x.id === s.targetId);
-      if(rt && rt.isDaily) awaitingReply.set(taskKey(rt), rt);
+      const kind = s.remarkKind || (rt ? (rt.isDaily ? 'daily' : rt.isWeekly ? 'weekly' : 'other') : 'other');
+      const key = s.remarkKey || (rt ? remarkKeyOf(rt) : null);
+      if(key && (kind === 'daily' || kind === 'weekly'))
+        awaitingReply.set(key, { id: s.targetId, isWeekly: kind === 'weekly', createdAt: s.remarkDay || (rt && rt.createdAt) });
     });
     function lockInfoFor(t){
-      if(t.isDaily && t.status === 'active'){
+      if((t.isDaily || t.isWeekly) && t.status === 'active'){
         const r = awaitingReply.get(taskKey(t));
         if(r && r.id !== t.id) return { locked:true, needsReply:true, replyOn: r };
       }
@@ -7467,10 +7559,11 @@
         doJobs, mySubs, { dayPts, daySub });
     }
     if(listTargets.length===0){
-      tEl.innerHTML = isDoList(worker) ? '' :
-        `<div class="card"><div class="empty">No targets assigned yet.</div></div>`;
+      tEl.innerHTML = replyCardHtml(replyWaiting) + (isDoList(worker) ? '' :
+        `<div class="card"><div class="empty">No targets assigned yet.</div></div>`);
+      wireReplyBoxes(tEl, () => renderWorkerDashboard(body, worker));
     } else {
-    tEl.innerHTML = `<div class="card">` + listTargets.map(t=>{
+    tEl.innerHTML = replyCardHtml(replyWaiting) + `<div class="card">` + listTargets.map(t=>{
       const _covers = s => s.targetId===t.id || (s.targetIds||[]).includes(t.id);
       const pendingSub = mySubs.find(s=>_covers(s) && s.status==='pending');
       const lastSub = mySubs.filter(_covers).sort((a,b)=>b.submittedAt.localeCompare(a.submittedAt))[0];
@@ -7514,7 +7607,7 @@
         : (t.status==='active' && t.expiresAt && !isExpired
           ? `<div style="font-size:10.5px;color:var(--muted);margin-top:2px;">⏱ Submit before ${new Date(t.expiresAt).toLocaleString()}</div>` : '');
       const lockNote = lockInfo.needsReply
-        ? `<div style="font-size:10.5px;color:var(--amber-dark);margin-top:2px;">🔒 Reply to the remark on this task first (${escapeHtml(taskDayLabel(lockInfo.replyOn) || "earlier")}) · Balas catatan pada tugasan ini dahulu</div>`
+        ? `<div style="font-size:10.5px;color:var(--amber-dark);margin-top:2px;">🔒 Reply to the remark on this task first (${escapeHtml(lockInfo.replyOn.isWeekly ? 'last week' : (taskDayLabel(lockInfo.replyOn) || 'earlier'))}) · Balas catatan pada tugasan ini dahulu</div>`
         : lockInfo.locked
         ? `<div style="font-size:10.5px;color:var(--amber-dark);margin-top:2px;">🔒 Submit "${escapeHtml(lockInfo.waitingOn[0])}"${lockInfo.waitingOn.length>1 ? ` (and ${lockInfo.waitingOn.length-1} other lower-point task${lockInfo.waitingOn.length>2?'s':''})` : ''} first</div>` : '';
 
@@ -7536,46 +7629,16 @@
             <div class="target-pts">+${t.points} pts</div>
           </div>
           ${canSubmit ? `<div class="target-actions"><button class="btn btn-amber btn-sm" data-submit="${t.id}">${needsPhoto ? 'Submit Proof Photo' : 'Mark Complete'}</button></div>` : ''}
-          ${t.status==='achieved' && lastSub && lastSub.status==='approved' && lastSub.reviewRemark && lastSub.replyRequired === true && lastSub.remarkUnread === true
-            ? `<div class="remark-reply" style="margin-top:8px;">
-                <textarea data-remark-text="${escapeHtml(lastSub.id)}" rows="2"
-                  placeholder="Reply to the remark — what you will do / Balas catatan — apa yang akan anda buat"
-                  style="width:100%;font:inherit;font-size:13px;padding:8px 10px;border:1.5px solid var(--line);border-radius:9px;resize:vertical;box-sizing:border-box;"></textarea>
-                <div class="target-actions" style="margin-top:6px;">
-                  <button class="btn btn-primary btn-sm" data-remark-ok="${escapeHtml(lastSub.id)}" data-remark-target="${t.id}">Send reply · Hantar balasan</button>
-                </div>
-                <div data-remark-msg="${escapeHtml(lastSub.id)}" style="font-size:11.5px;margin-top:4px;"></div>
-              </div>` : ''}
+          ${t.status==='achieved' && lastSub && lastSub.status==='approved' && lastSub.reviewRemark && lastSub.remarkUnread === true
+            ? (lastSub.replyRequired === true ? ''
+              : lastSub.remarkAck === true ? `<div class="target-actions"><button class="btn btn-ghost btn-sm" data-remark-ack="${escapeHtml(lastSub.id)}">Got it · Faham ✓</button></div>` : '')
+            : ''}
           <div id="submit-form-${t.id}"></div>
         </div>`;
     }).join('') + `</div>`;
 
     const myTargetMap = {}; listTargets.forEach(t=> myTargetMap[t.id]=t);
-    // Reply to a remark: a written answer, not just a tap. Sending it clears
-    // the approved task from the list and unlocks the same task on later days.
-    tEl.querySelectorAll('[data-remark-ok]').forEach(btn => {
-      btn.onclick = async () => {
-        const id = btn.dataset.remarkOk;
-        const box = tEl.querySelector(`[data-remark-text="${CSS.escape(id)}"]`);
-        const msg = tEl.querySelector(`[data-remark-msg="${CSS.escape(id)}"]`);
-        const text = box ? box.value.trim() : '';
-        if(text.length < 5){
-          if(msg){ msg.style.color = 'var(--red)'; msg.textContent = 'Please write a short reply first. / Sila tulis balasan ringkas dahulu.'; }
-          if(box) box.focus();
-          return;
-        }
-        btn.disabled = true; btn.textContent = 'Sending… · Menghantar…';
-        try{
-          const at = new Date().toISOString();
-          await db.collection(SUBS_COLLECTION).doc(id).update({
-            remarkUnread: false, remarkReadAt: at, remarkReply: text.slice(0, 500), remarkReplyAt: at });
-          renderWorkerDashboard(body, worker);
-        }catch(e){
-          btn.disabled = false; btn.textContent = 'Send reply · Hantar balasan';
-          if(msg){ msg.style.color = 'var(--red)'; msg.textContent = 'Could not send — try again. / Tidak dapat dihantar — cuba lagi.'; }
-        }
-      };
-    });
+    wireReplyBoxes(tEl, () => renderWorkerDashboard(body, worker));
     // Tap the title to show the Malay, tap again to put it away. Bound
     // after every redraw, so it survives a submission clearing the list.
     tEl.querySelectorAll('[data-ms]').forEach(el=>{
@@ -11648,7 +11711,7 @@
     // the points a second time would silently inflate their balance.
     if(t.status === 'achieved'){
       if(submissionId){
-        await updateSub(submissionId, Object.assign({ status:'approved', reviewedAt: new Date().toISOString(), duplicateOf: t.id, reviewRemark: remark || null }, replyAsk(t, remark)), t.workerId);
+        await updateSub(submissionId, Object.assign({ status:'approved', reviewedAt: new Date().toISOString(), duplicateOf: t.id, reviewRemark: remark || null }, await replyAsk(t, remark)), t.workerId);
       }
       return true;   // already approved — the submission is closed out
     }
@@ -11694,7 +11757,7 @@
       return false;
     }
     if(submissionId){
-      await updateSub(submissionId, Object.assign({ status:'approved', reviewedAt: new Date().toISOString(), reviewRemark: remark || null }, replyAsk(t, remark)), t.workerId);
+      await updateSub(submissionId, Object.assign({ status:'approved', reviewedAt: new Date().toISOString(), reviewRemark: remark || null }, await replyAsk(t, remark)), t.workerId);
     }
 
     // A task can be failed at its deadline and then approved afterwards, when
@@ -11783,9 +11846,29 @@
   // 2026-12-02f on; remarks left before that are not brought back). The task
   // name and day go with it, so the Remarks tab can list it even after the
   // task itself has been archived.
-  function replyAsk(t, remark){
+  // Only for tasks shown on the worker's own task list, where the reply box
+  // is: not Problem solver entries, and not a Do list worker's daily jobs.
+  //   daily, weekly        → written reply; the same task is locked until then
+  //   challenger, problem  → written reply; nothing locked
+  //   make-up task         → remark shown on the task, no reply, no button
+  //   Do list jobs         → shown on the Do list as before; nothing asked
+  async function replyAsk(t, remark){
     if(!remark || !String(remark).trim()) return {};
-    return { replyRequired: true, remarkTask: t.title || '', remarkDay: t.createdAt || '' };
+    if(t.isRevived) return {};
+    if(t.isAfterHours) return { replyRequired: true, remarkKind: 'problem', remarkTask: 'Problem solver — ' + (t.ahNote || t.title || ''), remarkDay: t.ahAt || t.createdAt || '' };
+    if(t.isDaily){
+      try{
+        const w = (await getWorkers()).find(x => x.id === t.workerId);
+        if(w && isDoList(w)) return {};
+      }catch(e){}
+    }
+    return { replyRequired: true, remarkTask: t.title || '', remarkDay: t.isWeekly ? (t.weekOf || t.createdAt || '') : (t.createdAt || ''),
+      remarkKind: t.isDaily ? 'daily' : t.isWeekly ? 'weekly' : t.sideQuestId ? 'challenger' : 'other',
+      remarkKey: remarkKeyOf(t) };
+  }
+  // Same task on another day: by template, or by title when there is none.
+  function remarkKeyOf(t){
+    return t.templateId ? 'tpl:' + t.templateId : 'title:' + String(t.title || '').trim().toLowerCase();
   }
 
   // Sending a day back. Nothing is marked and nothing is paid; the jobs stay
