@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-02o';
+  const APP_BUILD = '2026-12-02q';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -11950,8 +11950,15 @@
   let taskTreeFilter = '';
   async function renderTaskTree(el){
     el.innerHTML = '<div class="empty">Drawing the tree…</div>';
-    const [workers, library, dismissed] = await Promise.all([getWorkers(), getRoleTemplates(), getDismissed()]);
+    const [workers, library, dismissed, settings] = await Promise.all([getWorkers(), getRoleTemplates(), getDismissed(), getSettings()]);
     const byId = new Map(workers.map(w => [w.id, w]));
+    // The admin accounts heads are placed under: the owner and every active
+    // admin account. Which admin a head sits under is kept on the head's
+    // record (overseenBy) and picked right here on the tree.
+    const admins = [{ id: OWNER_ID, name: ownerName(settings) }]
+      .concat(adminList(settings).filter(a => a && !a.disabled).map(a => ({ id: a.id, name: a.name || 'Admin' })));
+    const adminById = new Map(admins.map(a => [a.id, a]));
+    const overseerOf = w => (w && w.overseenBy && adminById.has(w.overseenBy)) ? w.overseenBy : null;
     const dismissedKeys = new Set((dismissed || []).map(d => d.workerId + '::' + d.templateId));
     const tasksOf = w => library.filter(t => (t.workerId ? t.workerId === w.id : t.role === w.role)
         && !dismissedKeys.has(w.id + '::' + t.id))
@@ -11960,13 +11967,17 @@
       const named = t.reviewerId && byId.get(t.reviewerId);
       if(named && named.isHead) return { id: named.id, split: named.id !== w.reportsTo };
       const h = w.reportsTo && byId.get(w.reportsTo);
-      return h ? { id: h.id, split: false } : { id: 'admin', split: false };
+      if(h) return { id: h.id, split: false };
+      const o = overseerOf(w);
+      return { id: o ? 'adm:' + o : 'admin', split: false };
     };
     // One colour per approver, so a split task stands out at a glance.
     const PALETTE = ['#2563eb','#0f766e','#b45309','#7c3aed','#be123c','#15803d','#0369a1','#a16207','#9333ea','#c2410c'];
     const approverIds = [...new Set(workers.filter(w => w.isHead).map(w => w.id))];
-    const colourOf = id => id === 'admin' ? '#1d2433' : PALETTE[approverIds.indexOf(id) % PALETTE.length];
-    const nameOf = id => id === 'admin' ? 'Admin' : ((byId.get(id) || {}).name || 'Unknown');
+    const colourOf = id => (id === 'admin' || String(id).startsWith('adm:')) ? '#1d2433' : PALETTE[approverIds.indexOf(id) % PALETTE.length];
+    const nameOf = id => id === 'admin' ? 'Admin'
+      : String(id).startsWith('adm:') ? 'Admin · ' + ((adminById.get(id.slice(4)) || {}).name || '')
+      : ((byId.get(id) || {}).name || 'Unknown');
     const kids = id => workers.filter(w => (w.reportsTo || null) === id)
       .sort((a,b) => (b.isHead?1:0) - (a.isHead?1:0) || String(a.name).localeCompare(String(b.name)));
     const known = new Set(workers.map(w => w.id));
@@ -11986,7 +11997,7 @@
       const tasks = tasksOf(w);
       const pts = tasks.reduce((a,t) => a + (Number(t.points)||0), 0);
       const team = kids(w.id);
-      const myApprover = w.reportsTo && byId.get(w.reportsTo) ? w.reportsTo : 'admin';
+      const myApprover = w.reportsTo && byId.get(w.reportsTo) ? w.reportsTo : (overseerOf(w) ? 'adm:' + overseerOf(w) : 'admin');
       taskCount += tasks.length;
       const pills = tasks.map(t => {
         const ap = approverOf(w, t);
@@ -12002,12 +12013,23 @@
         <div class="tt-card${selfMatch ? ' tt-hit' : ''}"${w.isHead ? ` style="border-color:${colourOf(w.id)};"` : ''}>
           <div class="tt-name">${w.isHead ? '<span class="tt-crown" style="background:' + colourOf(w.id) + ';">HEAD</span> ' : ''}${escapeHtml(w.name)}</div>
           <div class="tt-role">${escapeHtml(w.role || '')} · ${tasks.length} daily task${tasks.length===1?'':'s'} · ${pts} pts${isDoList(w) ? ' · Do list' : ''}</div>
+          ${depth === 0 ? `<div class="no-print" style="margin-top:6px;font-size:11.5px;color:var(--muted);">Under admin:
+            <select data-tt-over="${escapeHtml(w.id)}" style="font:inherit;font-size:12px;padding:3px 6px;border:1px solid var(--line);border-radius:6px;">
+              <option value="">Not assigned</option>${admins.map(a => `<option value="${escapeHtml(a.id)}" ${overseerOf(w) === a.id ? 'selected' : ''}>${escapeHtml(a.name)}</option>`).join('')}
+            </select></div>` : ''}
           ${pills ? `<div class="tt-tasks">${pills}</div>` : '<div class="tt-none">No daily tasks</div>'}
         </div>
         ${team.length ? `<div class="tt-kids">${team.map(k => node(k, depth + 1, parentMatched || selfMatch)).join('')}</div>` : ''}
       </div>`;
     };
-    const tree = roots.map(w => node(w, 0, false)).join('');
+    const branch = (label, list, sub) => {
+      const inner = list.map(w => node(w, 0, false)).join('');
+      if(!inner && (q || !sub)) return '';
+      return `<div class="tt-node"><div class="tt-adm">${escapeHtml(label)}${sub ? ` <span>${sub}</span>` : ''}</div>
+        <div class="tt-kids">${inner || '<div class="tt-none" style="margin:8px 0 0;">Nobody placed here yet — pick this admin on a head’s card.</div>'}</div></div>`;
+    };
+    const tree = admins.map(a => branch(a.name, roots.filter(w => overseerOf(w) === a.id), a.id === OWNER_ID ? 'owner' : 'admin')).join('')
+      + branch('Not assigned to an admin', roots.filter(w => !overseerOf(w)), '');
     const legend = ['admin'].concat(approverIds).map(id =>
       `<span class="tt-leg"><i style="background:${colourOf(id)};"></i>${escapeHtml(nameOf(id))}</span>`).join('');
 
@@ -12015,6 +12037,8 @@
       <style>
         .tt-wrap{position:relative;}
         .tt-root{display:inline-block;background:#1d2433;color:#fff;font-weight:700;border-radius:10px;padding:8px 14px;margin-bottom:6px;}
+        .tt-adm{display:inline-block;background:#334155;color:#fff;font-weight:700;border-radius:9px;padding:6px 12px;font-size:13.5px;}
+        .tt-adm span{font-weight:400;font-size:10.5px;opacity:.75;text-transform:uppercase;letter-spacing:.05em;margin-left:4px;}
         .tt-node{position:relative;margin:8px 0 0 0;}
         .tt-kids{margin-left:26px;padding-left:16px;border-left:2px solid var(--line);}
         .tt-kids > .tt-node::before{content:'';position:absolute;left:-16px;top:22px;width:14px;border-top:2px solid var(--line);}
@@ -12033,7 +12057,7 @@
         .tt-none{font-size:11.5px;color:var(--muted);margin-top:6px;}
         .tt-leg{display:inline-flex;align-items:center;gap:5px;font-size:12px;margin:0 12px 4px 0;}
         .tt-leg i{width:12px;height:12px;border-radius:3px;display:inline-block;}
-        @media print{ .no-print{display:none !important;} .tt-card{break-inside:avoid;} }
+        @media print{ .no-print{display:none !important;} .tt-card{break-inside:avoid;} @page{ size:A4 portrait; margin:10mm; } }
       </style>
       <div class="no-print" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
         <a class="backlink" href="#" id="tt-back">&lsaquo; Back to Targets</a>
@@ -12052,7 +12076,36 @@
         <div class="tt-kids" style="margin-left:14px;">${tree || '<div class="empty">Nobody matches that name.</div>'}</div>
       </div>`;
     document.getElementById('tt-back').onclick = e => { e.preventDefault(); renderTargets(); };
-    document.getElementById('tt-print').onclick = () => window.print();
+    el.querySelectorAll('[data-tt-over]').forEach(sel => {
+      sel.onchange = async () => {
+        sel.disabled = true;
+        try{
+          const all = await getAllWorkers();
+          const w = all.find(x => x.id === sel.dataset.ttOver);
+          if(w){
+            if(sel.value) w.overseenBy = sel.value; else delete w.overseenBy;
+            await setList(K_WORKERS, all);
+            adminLog('Placed a head under an admin', (w.name || '') + ' → ' + (sel.value ? (adminById.get(sel.value) || {}).name : 'not assigned'), 'change');
+          }
+        }catch(e){ showFbError('Could not save: ' + e.message); }
+        renderTaskTree(el);
+      };
+    });
+    // The app's print rules show only the report overlay (everything else is
+    // hidden so a report prints clean), so the tree is copied into one for
+    // printing and taken away again afterwards.
+    document.getElementById('tt-print').onclick = () => {
+      if(document.getElementById('report-overlay')) return;
+      const ov = document.createElement('div');
+      ov.id = 'report-overlay';
+      ov.style.cssText = 'padding:12mm;background:#fff;overflow:auto;';
+      ov.innerHTML = el.innerHTML;
+      ov.querySelectorAll('.no-print').forEach(n => n.remove());
+      document.body.appendChild(ov);
+      const done = () => { ov.remove(); window.removeEventListener('afterprint', done); };
+      window.addEventListener('afterprint', done);
+      setTimeout(() => { window.print(); setTimeout(() => { if(ov.isConnected) done(); }, 1500); }, 50);
+    };
     const sb = document.getElementById('tt-search');
     let t0 = null;
     sb.oninput = () => { clearTimeout(t0); t0 = setTimeout(() => {
