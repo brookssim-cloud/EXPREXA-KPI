@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-02k';
+  const APP_BUILD = '2026-12-02l';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -7249,7 +7249,10 @@
               myTeam.length > 0 ? `My team (${myTeam.length})` : 'To review'}</div>
             <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">${myTeamPendingCount>0 ? `${myTeamPendingCount} submission${myTeamPendingCount===1?'':'s'} waiting for your review` : 'Nothing waiting for review'}</div>
           </div>
-          <button class="btn btn-amber btn-sm" id="wp-view-team" style="white-space:nowrap;">Review${myTeamPendingCount>0 ? ` (${myTeamPendingCount})` : ''}</button>
+          <div style="display:flex;flex-direction:column;gap:6px;align-items:stretch;">
+            <button class="btn btn-amber btn-sm" id="wp-view-team" style="white-space:nowrap;">Review${myTeamPendingCount>0 ? ` (${myTeamPendingCount})` : ''}</button>
+            ${myTeam.length > 0 ? `<button class="btn btn-ghost btn-sm" id="wp-view-remarks" style="white-space:nowrap;">💬 Remarks</button>` : ''}
+          </div>
         </div>
       </div>` : ''}
       <div class="card" style="margin-top:14px;margin-bottom:16px;text-align:center;padding:20px;">
@@ -7829,6 +7832,8 @@
     document.getElementById('wp-view-lb').onclick = ()=> renderWorkerLeaderboard(body, worker);
     const teamBtn = document.getElementById('wp-view-team');
     if(teamBtn) teamBtn.onclick = ()=> renderHeadReview(body, worker);
+    const remBtn = document.getElementById('wp-view-remarks');
+    if(remBtn) remBtn.onclick = ()=> renderHeadRemarks(body, worker);
     document.getElementById('wp-view-all-badges').onclick = ()=> renderAllBadges(body, worker);
     const hellBtn = document.getElementById('wp-hell-open');
     if(hellBtn) hellBtn.onclick = ()=> renderHellWorker(body, worker);
@@ -11916,9 +11921,42 @@
         getAllWorkers()]);
       rows = snap.docs.map(d => d.data()); workers = ws;
     }catch(e){ el.innerHTML = `<div class="card"><div class="empty">Could not load remarks — ${escapeHtml(e.message)}</div></div>`; return; }
+    drawRemarks(el, rows, workers, {
+      head: `<div class="toprow"><h2>Remarks</h2></div>
+        <div class="help">Approvals you left a remark on. The worker writes a reply before they can send the same task again.</div>`,
+      who: remarksWho, onWho: v => { remarksWho = v; renderRemarks(); } });
+  }
+  // A head's view of the same thing, for their own team only — the remarks
+  // left on their team members' work, whoever left them.
+  async function renderHeadRemarks(body, head, who){
+    body.innerHTML = `<div class="empty">Loading…</div>`;
+    let rows = [], workers = [];
+    try{
+      workers = await getWorkers();
+      const ids = workers.filter(w => w.reportsTo === head.id).map(w => w.id);
+      const chunks = [];
+      for(let i = 0; i < ids.length; i += 30) chunks.push(ids.slice(i, i + 30));
+      const snaps = await Promise.all(chunks.map(c => db.collection(SUBS_COLLECTION)
+        .where('replyRequired', '==', true).where('workerId', 'in', c).get()));
+      snaps.forEach(sn => sn.docs.forEach(d => rows.push(d.data())));
+    }catch(e){
+      body.innerHTML = `<a class="backlink" href="#" id="hrm-back">&lsaquo; Back to my dashboard</a>
+        <div class="card" style="margin-top:14px;"><div class="empty">Could not load — try again.</div></div>`;
+      document.getElementById('hrm-back').onclick = ev => { ev.preventDefault(); renderWorkerDashboard(body, head); };
+      return;
+    }
+    drawRemarks(body, rows, workers, {
+      head: `<a class="backlink" href="#" id="hrm-back">&lsaquo; Back to my dashboard</a>
+        <div class="eyebrow" style="margin-top:14px;margin-bottom:6px;">My team's remarks</div>
+        <div class="help">Remarks left on your team's approved work, and what they wrote back. Daily and weekly tasks stay locked until they reply.</div>`,
+      who: who || '', onWho: v => renderHeadRemarks(body, head, v) });
+    document.getElementById('hrm-back').onclick = ev => { ev.preventDefault(); renderWorkerDashboard(body, head); };
+  }
+  function drawRemarks(el, rows, workers, opts){
     const nameOf = id => (workers.find(w => w.id === id) || {}).name || 'Unknown worker';
     const people = [...new Set(rows.map(r => r.workerId))].sort((a,b) => nameOf(a).localeCompare(nameOf(b)));
-    const shown = rows.filter(r => !remarksWho || r.workerId === remarksWho);
+    const who = opts.who || '';
+    const shown = rows.filter(r => !who || r.workerId === who);
     const waiting = shown.filter(r => r.remarkUnread === true)
       .sort((a,b) => String(a.reviewedAt||'').localeCompare(String(b.reviewedAt||'')));
     const replied = shown.filter(r => r.remarkReply)
@@ -11940,11 +11978,10 @@
         ${isWaiting ? '' : `<div style="font-size:13px;margin-top:4px;color:#2563eb;">↩ ${escapeHtml(r.remarkReply)}</div>`}
       </div>`;
     el.innerHTML = `
-      <div class="toprow"><h2>Remarks</h2></div>
-      <div class="help">Approvals you left a remark on. The worker writes a reply before they can send the same task again.</div>
-      <div class="field" style="max-width:320px;">
-        <select id="rm-who"><option value="">Everyone</option>${people.map(id =>
-          `<option value="${escapeHtml(id)}" ${id === remarksWho ? 'selected' : ''}>${escapeHtml(nameOf(id))}</option>`).join('')}</select>
+      ${opts.head}
+      <div class="field" style="max-width:320px;margin-top:10px;">
+        <select class="rm-who"><option value="">Everyone</option>${people.map(id =>
+          `<option value="${escapeHtml(id)}" ${id === who ? 'selected' : ''}>${escapeHtml(nameOf(id))}</option>`).join('')}</select>
       </div>
       <div class="card">
         <h3 style="margin-bottom:2px;">Waiting for a reply <span style="color:var(--red);">${waiting.length}</span></h3>
@@ -11954,7 +11991,7 @@
         <h3 style="margin-bottom:2px;">Replies <span style="color:var(--muted);">${replied.length}</span></h3>
         ${replied.length ? replied.slice(0, 100).map(r => card(r, false)).join('') : '<div class="empty" style="padding:10px 0;">No replies yet.</div>'}
       </div>`;
-    document.getElementById('rm-who').onchange = function(){ remarksWho = this.value; renderRemarks(); };
+    el.querySelector('.rm-who').onchange = function(){ opts.onWho(this.value); };
     wireSentPhotos(el);
   }
 
