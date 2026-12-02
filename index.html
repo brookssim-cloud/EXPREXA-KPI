@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-02l';
+  const APP_BUILD = '2026-12-02n';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -6588,7 +6588,8 @@
     const kindLabel = { daily:'Daily · Harian', weekly:'Weekly · Mingguan', challenger:'Challenger',
       problem:'Problem solver · Penyelesai masalah' };
     return `<div class="card" style="border:1.5px solid #E8B44A;background:#FFFBEF;">
-      <div style="font-weight:700;font-size:14px;">💬 Reply to your remarks · Balas catatan anda</div>
+      <div style="font-weight:700;font-size:14px;">💬 Reply to your remarks · Balas catatan anda
+        <span style="display:inline-block;min-width:20px;padding:0 6px;border-radius:10px;background:var(--red);color:#fff;font-size:12px;line-height:20px;text-align:center;margin-left:4px;">${waiting.length}</span></div>
       <div class="help" style="margin-top:2px;">Write a short reply to each one. Daily and weekly tasks with a remark can't be sent again until you reply.
         <span style="color:#0f766e;">Tulis balasan ringkas untuk setiap satu. Tugasan harian dan mingguan tidak boleh dihantar semula sehingga anda membalas.</span></div>
       ${waiting.slice().sort((a,b) => String(a.reviewedAt||'').localeCompare(String(b.reviewedAt||''))).map(s => `
@@ -7251,7 +7252,7 @@
           </div>
           <div style="display:flex;flex-direction:column;gap:6px;align-items:stretch;">
             <button class="btn btn-amber btn-sm" id="wp-view-team" style="white-space:nowrap;">Review${myTeamPendingCount>0 ? ` (${myTeamPendingCount})` : ''}</button>
-            ${myTeam.length > 0 ? `<button class="btn btn-ghost btn-sm" id="wp-view-remarks" style="white-space:nowrap;">💬 Remarks</button>` : ''}
+            ${myTeam.length > 0 ? `<button class="btn btn-ghost btn-sm" id="wp-view-remarks" style="white-space:nowrap;">💬 Remarks<span id="wp-remarks-n"></span></button>` : ''}
           </div>
         </div>
       </div>` : ''}
@@ -7833,7 +7834,21 @@
     const teamBtn = document.getElementById('wp-view-team');
     if(teamBtn) teamBtn.onclick = ()=> renderHeadReview(body, worker);
     const remBtn = document.getElementById('wp-view-remarks');
-    if(remBtn) remBtn.onclick = ()=> renderHeadRemarks(body, worker);
+    if(remBtn){
+      remBtn.onclick = ()=> renderHeadRemarks(body, worker);
+      // How many on this head's team still owe a reply, filled in after the page shows.
+      (async () => {
+        try{
+          const ids = myTeam.map(w => w.id), chunks = [];
+          for(let i = 0; i < ids.length; i += 30) chunks.push(ids.slice(i, i + 30));
+          const snaps = await Promise.all(chunks.map(c => db.collection(SUBS_COLLECTION)
+            .where('replyRequired','==',true).where('remarkUnread','==',true).where('workerId','in',c).get()));
+          const n = snaps.reduce((a, sn) => a + sn.size, 0);
+          const tag = document.getElementById('wp-remarks-n');
+          if(tag && n) tag.innerHTML = ` <span style="display:inline-block;min-width:18px;padding:0 5px;border-radius:9px;background:var(--red);color:#fff;font-size:11px;line-height:18px;">${n}</span>`;
+        }catch(e){ console.error('Could not count team remarks:', e); }
+      })();
+    }
     document.getElementById('wp-view-all-badges').onclick = ()=> renderAllBadges(body, worker);
     const hellBtn = document.getElementById('wp-hell-open');
     if(hellBtn) hellBtn.onclick = ()=> renderHellWorker(body, worker);
@@ -8397,6 +8412,7 @@
           ${ADMIN_TABS.filter(([v]) => adminMayOpen(v)).map(([v, label]) =>
             `<div class="tab${v === FIRST_VIEW ? ' active' : ''}" data-view="${v}"${v === 'hell' ? ' style="color:var(--red);"' : ''}>${label}${
               v === 'review' ? '<span class="dot" id="review-dot" style="display:none;"></span>'
+              : v === 'remarks' ? '<span class="dot" id="remarks-dot" style="display:none;"></span>'
               : v === 'seasons' ? '<span class="dot" id="season-dot" style="display:none;"></span>' : ''}</div>`).join('')}
           ${ADMIN_CAN_BOARD ? '<div class="tab" data-view="reminders">Reminders</div>' : ''}
           ${CURRENT_ADMIN.isOwner ? '<div class="tab" data-view="access">Access</div>' : ''}
@@ -8563,6 +8579,17 @@
     }catch(e){ console.error('Could not check the review queue:', e); return; }
     const dot = document.getElementById('review-dot');
     if(dot) dot.style.display = any ? 'block' : 'none';
+    updateRemarksDot();
+  }
+  // Red dot on the Remarks tab while anyone still owes a reply.
+  async function updateRemarksDot(){
+    const dot = document.getElementById('remarks-dot');
+    if(!dot) return;
+    try{
+      const snap = await db.collection(SUBS_COLLECTION)
+        .where('replyRequired','==',true).where('remarkUnread','==',true).limit(1).get();
+      dot.style.display = snap.empty ? 'none' : 'block';
+    }catch(e){ console.error('Could not check remarks:', e); }
   }
 
   // ---- Access (owner only) ----
@@ -11910,7 +11937,6 @@
   // ---- Remarks ----
   // Every approval left with a remark, and what the worker wrote back:
   // first the ones still waiting for a reply, then the replies, newest first.
-  let remarksWho = '';
   async function renderRemarks(){
     const el = document.getElementById('view-remarks');
     el.innerHTML = '<div class="empty">Loading…</div>';
@@ -11920,11 +11946,13 @@
         db.collection(SUBS_COLLECTION).where('replyRequired', '==', true).limit(500).get(),
         getAllWorkers()]);
       rows = snap.docs.map(d => d.data()); workers = ws;
+      const dot = document.getElementById('remarks-dot');
+      if(dot) dot.style.display = rows.some(r => r.remarkUnread === true) ? 'block' : 'none';
     }catch(e){ el.innerHTML = `<div class="card"><div class="empty">Could not load remarks — ${escapeHtml(e.message)}</div></div>`; return; }
     drawRemarks(el, rows, workers, {
       head: `<div class="toprow"><h2>Remarks</h2></div>
         <div class="help">Approvals you left a remark on. The worker writes a reply before they can send the same task again.</div>`,
-      who: remarksWho, onWho: v => { remarksWho = v; renderRemarks(); } });
+      filter: remarksFilter, showHead: true, maxReplies: 50 });
   }
   // A head's view of the same thing, for their own team only — the remarks
   // left on their team members' work, whoever left them.
@@ -11949,25 +11977,30 @@
       head: `<a class="backlink" href="#" id="hrm-back">&lsaquo; Back to my dashboard</a>
         <div class="eyebrow" style="margin-top:14px;margin-bottom:6px;">My team's remarks</div>
         <div class="help">Remarks left on your team's approved work, and what they wrote back. Daily and weekly tasks stay locked until they reply.</div>`,
-      who: who || '', onWho: v => renderHeadRemarks(body, head, v) });
+      filter: { worker: '', head: '' }, showHead: false, maxReplies: 20 });
     document.getElementById('hrm-back').onclick = ev => { ev.preventDefault(); renderWorkerDashboard(body, head); };
   }
+  // Type to filter: by worker name, and (admin only) by head — a head's
+  // name narrows the list to the people who report to them. Matches part of
+  // a name, any case, and the list updates as you type.
+  const remarksFilter = { worker: '', head: '' };
   function drawRemarks(el, rows, workers, opts){
-    const nameOf = id => (workers.find(w => w.id === id) || {}).name || 'Unknown worker';
-    const people = [...new Set(rows.map(r => r.workerId))].sort((a,b) => nameOf(a).localeCompare(nameOf(b)));
-    const who = opts.who || '';
-    const shown = rows.filter(r => !who || r.workerId === who);
-    const waiting = shown.filter(r => r.remarkUnread === true)
-      .sort((a,b) => String(a.reviewedAt||'').localeCompare(String(b.reviewedAt||'')));
-    const replied = shown.filter(r => r.remarkReply)
-      .sort((a,b) => String(b.remarkReplyAt||'').localeCompare(String(a.remarkReplyAt||'')));
+    const byId = new Map(workers.map(w => [w.id, w]));
+    const nameOf = id => (byId.get(id) || {}).name || 'Unknown worker';
+    const people = [...new Set(rows.map(r => r.workerId))].map(nameOf).sort();
+    const heads = [...new Set(workers.map(w => w.reportsTo).filter(Boolean))]
+      .map(id => byId.get(id)).filter(Boolean).sort((a,b) => String(a.name).localeCompare(String(b.name)));
+    const f = opts.filter || { worker: '', head: '' };
     const when = iso => iso ? new Date(iso).toLocaleString('en-MY', { timeZone:'Asia/Kuala_Lumpur', day:'numeric', month:'short', hour:'numeric', minute:'2-digit' }) : '';
     const ago = iso => { const h = Math.floor((Date.now() - Date.parse(iso)) / 3600000);
       return isNaN(h) ? '' : h < 1 ? 'under an hour' : h < 48 ? h + ' h' : Math.floor(h / 24) + ' days'; };
-    const card = (r, isWaiting) => `
+    const card = (r, isWaiting) => {
+      const w = byId.get(r.workerId), hd = w && w.reportsTo ? byId.get(w.reportsTo) : null;
+      return `
       <div class="ledger-row" style="display:block;padding:10px 0;">
         <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline;">
-          <div style="font-weight:700;">${escapeHtml(nameOf(r.workerId))}</div>
+          <div style="font-weight:700;">${escapeHtml(nameOf(r.workerId))}${opts.showHead && hd
+            ? ` <span style="font-weight:400;font-size:11px;color:var(--muted);">· head: ${escapeHtml(hd.name)}</span>` : ''}</div>
           <div style="font-size:11px;color:${isWaiting ? 'var(--red)' : 'var(--muted)'};white-space:nowrap;">${
             isWaiting ? 'waiting ' + ago(r.reviewedAt) : 'replied ' + when(r.remarkReplyAt)}</div>
         </div>
@@ -11976,23 +12009,48 @@
         <div style="font-size:13px;margin-top:5px;color:var(--amber-dark);">💬 ${escapeHtml(r.reviewRemark || '')}
           <span style="font-size:11px;color:var(--muted);">— ${escapeHtml(r.reviewedBy || '')}${r.reviewedAt ? ', ' + when(r.reviewedAt) : ''}</span></div>
         ${isWaiting ? '' : `<div style="font-size:13px;margin-top:4px;color:#2563eb;">↩ ${escapeHtml(r.remarkReply)}</div>`}
+      </div>`; };
+    const box = (id, ph, list, val) => `
+      <div style="flex:1;min-width:180px;position:relative;">
+        <input type="search" id="${id}" value="${escapeHtml(val)}" placeholder="${ph}" list="${id}-list" autocomplete="off"
+          style="width:100%;padding:10px 12px;border:1.5px solid var(--line);border-radius:10px;font:inherit;font-size:14px;box-sizing:border-box;">
+        <datalist id="${id}-list">${list.map(n => `<option value="${escapeHtml(n)}"></option>`).join('')}</datalist>
       </div>`;
     el.innerHTML = `
       ${opts.head}
-      <div class="field" style="max-width:320px;margin-top:10px;">
-        <select class="rm-who"><option value="">Everyone</option>${people.map(id =>
-          `<option value="${escapeHtml(id)}" ${id === who ? 'selected' : ''}>${escapeHtml(nameOf(id))}</option>`).join('')}</select>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 12px;">
+        ${opts.showHead ? box('rm-head', 'Type a head’s name…', heads.map(h => h.name), f.head) : ''}
+        ${box('rm-worker', 'Type a worker’s name…', people, f.worker)}
       </div>
-      <div class="card">
-        <h3 style="margin-bottom:2px;">Waiting for a reply <span style="color:var(--red);">${waiting.length}</span></h3>
-        ${waiting.length ? waiting.map(r => card(r, true)).join('') : '<div class="empty" style="padding:10px 0;">Nobody is waiting to reply.</div>'}
-      </div>
-      <div class="card">
-        <h3 style="margin-bottom:2px;">Replies <span style="color:var(--muted);">${replied.length}</span></h3>
-        ${replied.length ? replied.slice(0, 100).map(r => card(r, false)).join('') : '<div class="empty" style="padding:10px 0;">No replies yet.</div>'}
-      </div>`;
-    el.querySelector('.rm-who').onchange = function(){ opts.onWho(this.value); };
-    wireSentPhotos(el);
+      <div id="rm-lists"></div>`;
+    const lists = el.querySelector('#rm-lists');
+    const paint = () => {
+      const wq = f.worker.trim().toLowerCase(), hq = f.head.trim().toLowerCase();
+      const headIds = hq ? new Set(heads.filter(h => String(h.name).toLowerCase().includes(hq)).map(h => h.id)) : null;
+      const shown = rows.filter(r => {
+        if(wq && !nameOf(r.workerId).toLowerCase().includes(wq)) return false;
+        if(headIds){ const w = byId.get(r.workerId); if(!w || !headIds.has(w.reportsTo)) return false; }
+        return true;
+      });
+      const waiting = shown.filter(r => r.remarkUnread === true)
+        .sort((a,b) => String(a.reviewedAt||'').localeCompare(String(b.reviewedAt||'')));
+      const replied = shown.filter(r => r.remarkReply)
+        .sort((a,b) => String(b.remarkReplyAt||'').localeCompare(String(a.remarkReplyAt||'')));
+      lists.innerHTML = `
+        <div class="card">
+          <h3 style="margin-bottom:2px;">Waiting for a reply <span style="color:var(--red);">${waiting.length}</span></h3>
+          ${waiting.length ? waiting.map(r => card(r, true)).join('') : '<div class="empty" style="padding:10px 0;">Nobody is waiting to reply.</div>'}
+        </div>
+        <div class="card">
+          <h3 style="margin-bottom:2px;">Replies <span style="color:var(--muted);">${replied.length > (opts.maxReplies || 50) ? 'latest ' + (opts.maxReplies || 50) + ' of ' + replied.length : replied.length}</span></h3>
+          ${replied.length ? replied.slice(0, opts.maxReplies || 50).map(r => card(r, false)).join('') : '<div class="empty" style="padding:10px 0;">No replies yet.</div>'}
+        </div>`;
+      wireSentPhotos(lists);
+    };
+    const wi = el.querySelector('#rm-worker'), hi = el.querySelector('#rm-head');
+    if(wi) wi.oninput = () => { f.worker = wi.value; paint(); };
+    if(hi) hi.oninput = () => { f.head = hi.value; paint(); };
+    paint();
   }
 
   // ---- Review ----
