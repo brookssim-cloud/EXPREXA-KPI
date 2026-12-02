@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-02b';
+  const APP_BUILD = '2026-12-02c';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -3744,15 +3744,22 @@
   // whenever it was approved. Entries with no submission time (manual
   // awards, payouts) count on the day they were given. Disabled
   // workers are left out. A tie shows everyone on the top score.
+  //
+  // "Yesterday" is a WORK day, the same one the daily tasks run on: it ends
+  // at 5am the next morning, not at midnight, so a task sent at 12:30am
+  // still counts for the day it belonged to. Yesterday's result is only
+  // final from 5am; before that the banner keeps showing the day before.
   const K_DAY_TOP = 'perf-day-top';
+  const workDayOf = d => todayStrFromDate(new Date(d.getTime() - DAILY_END_MINUTES * 60000));
+  const workYesterday = () => addDaysMY(workDayOf(new Date()), -1);
   function earnedDay(l){
-    if(l && l.at){ const d = new Date(l.at); if(!isNaN(d)) return todayStrFromDate(d); }
+    if(l && l.at){ const d = new Date(l.at); if(!isNaN(d)) return workDayOf(d); }
     return (l && l.date) || '';
   }
   // Work sent yesterday but approved today changes yesterday's result, so
   // the saved answer is thrown away and worked out again on the next view.
   async function dayTopTouched(entries){
-    const yday = addDaysMY(todayStr(), -1);
+    const yday = workYesterday();
     if(!entries.some(l => l && l.type === 'earned' && earnedDay(l) === yday)) return;
     cacheDrop(K_DAY_TOP);
     try{ await db.collection('appdata').doc(K_DAY_TOP).set({ value: { date:'stale' } }); }catch(e){}
@@ -3772,14 +3779,15 @@
     }catch(e){ return false; }
   }
   async function getDayTop(){
-    const yday = addDaysMY(todayStr(), -1);
+    const yday = workYesterday();
     const hit = cacheGet(K_DAY_TOP);
-    if(hit && hit.date === yday && hit.v === 3) return hit;
+    if(hit && hit.date === yday && hit.v === 4) return hit;
     try{
       const doc = await db.collection('appdata').doc(K_DAY_TOP).get();
       const v = doc.exists ? doc.data().value : null;
-      // v:3 = counted by submission time, with the top three. Anything older is worked out again.
-      if(v && v.date === yday && v.v === 3 && !(v.top && v.top.length && await dayTopWiped())){ cachePut(K_DAY_TOP, v); return v; }
+      // v:4 = counted by submission time on the 5am work day, with the top
+      // three. Anything older is worked out again.
+      if(v && v.date === yday && v.v === 4 && !(v.top && v.top.length && await dayTopWiped())){ cachePut(K_DAY_TOP, v); return v; }
       const m = yday.slice(0, 7);
       const live = await getListStrict(K_LEDGER);
       const past = m === monthNow() ? [] : await getListStrict(ledgerDocFor(m));
@@ -3805,7 +3813,7 @@
         places[i] = i && sum[id] === sum[ranked[i-1]] ? places[i-1] : i + 1;
         if(places[i] <= 3) podium.push({ workerId: id, name: active.get(id).name || '', points: sum[id], place: places[i] });
       });
-      const out = { v: 3, date: yday, top, podium, builtAt: new Date().toISOString() };
+      const out = { v: 4, date: yday, top, podium, builtAt: new Date().toISOString() };
       try{ await saveDoc(K_DAY_TOP, out); }catch(e){ cachePut(K_DAY_TOP, out); }
       return out;
     }catch(e){
@@ -4204,7 +4212,7 @@
       // alone they would keep showing last season's numbers after the wipe.
       await saveDoc(K_SCORE_RANKS, { byWorker:{}, total:0, period:'season', updatedAt: new Date().toISOString() });
       cacheDrop(K_DAY_TOP);
-      await saveDoc(K_DAY_TOP, { v: 3, date: addDaysMY(todayStr(), -1), top: [], podium: [], builtAt: new Date().toISOString(), reset: true });
+      await saveDoc(K_DAY_TOP, { v: 4, date: workYesterday(), top: [], podium: [], builtAt: new Date().toISOString(), reset: true });
 
       // Submissions and extra-work claims, with their photos.
       await wipeHistoryBefore(null);
