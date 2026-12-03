@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-04c';
+  const APP_BUILD = '2026-12-04e';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -3976,7 +3976,7 @@
       const today = workDayOf(new Date());
       const d = await db.collection('appdata').doc(K_STREAK).get();
       const v = d.exists ? d.data().value : null;
-      if(v && v.v === 2 && v.date === today && v.sig === sig) return v;
+      if(v && v.v === 3 && v.date === today && v.sig === sig) return v;
       let since = addDaysMY(today, -90);
       try{
         const sd = await db.collection('appdata').doc(K_SEASON_CURRENT).get();
@@ -4007,12 +4007,12 @@
           if(fs.has(day)) break;
           if(ws.has(day)) n++;
         }
-        if(n >= STREAK_MIN) rows.push({ workerId: id, name: w.name || '', days: n });
+        if(n >= 1) rows.push({ workerId: id, name: w.name || '', days: n });
       });
       const best = rows.reduce((m, r) => Math.max(m, r.days), 0);
-      const top = rows.filter(r => r.days === best).sort((a, b) => a.name.localeCompare(b.name));
+      const top = best < STREAK_MIN ? [] : rows.filter(r => r.days === best).sort((a, b) => a.name.localeCompare(b.name));
       const all = {}; rows.forEach(r => { all[r.workerId] = r.days; });
-      const out = { v: 2, date: today, sig, since, top, all, builtAt: new Date().toISOString() };
+      const out = { v: 3, date: today, sig, since, top, all, builtAt: new Date().toISOString() };
       try{ await saveDoc(K_STREAK, out); }catch(e){}
       return out;
     }catch(e){ console.error('Perfect streak:', e); return null; }
@@ -4057,11 +4057,36 @@
   // The flame beside a name on the leaderboard: perfect streak of 3+ days.
   function streakChip(streak, id){
     const n = streak && streak.all ? streak.all[id] : 0;
-    return n ? ` <span title="Perfect streak: ${n} days in a row, no daily task missed" style="display:inline-block;padding:0 6px;border-radius:999px;background:#FFE1D6;color:#B4441A;font-size:11px;font-weight:700;white-space:nowrap;">🔥${n}</span>` : '';
+    return n >= STREAK_MIN ? ` <span title="Perfect streak: ${n} days in a row, no daily task missed" style="display:inline-block;padding:0 6px;border-radius:999px;background:#FFE1D6;color:#B4441A;font-size:11px;font-weight:700;white-space:nowrap;">🔥${n}</span>` : '';
   }
   function streakLegend(streak){
-    return streak && streak.all && Object.keys(streak.all).length
+    return streak && streak.all && Object.values(streak.all).some(n => n >= STREAK_MIN)
       ? `<div style="font-size:11px;color:var(--muted);margin:8px 2px 0;">🔥 = perfect streak: days in a row with daily tasks approved and none missed · hari berturut-turut tanpa tugasan harian gagal</div>` : '';
+  }
+  // The worker's own streak under their name on the home page: the flame
+  // once it is lit, and how far there is to go before it is.
+  async function fillMyStreak(elId, workerId){
+    const st = await getStreakTop();
+    const el = document.getElementById(elId);
+    if(!el || !st) return;
+    const n = (st.all && st.all[workerId]) || 0;
+    if(n >= STREAK_MIN){
+      const best = st.top && st.top.some(x => x.workerId === workerId);
+      el.innerHTML = `<div style="display:inline-flex;align-items:center;gap:8px;margin-top:8px;padding:6px 12px;border-radius:999px;
+          background:linear-gradient(135deg,#FFF1EC,#FFD9C9);border:1.5px solid #F08A5D;">
+          <span style="font-size:20px;line-height:1;">🔥</span>
+          <span style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:15px;color:#B4441A;">${n} days perfect streak</span>
+        </div>
+        <div style="font-size:11.5px;color:#B4441A;margin-top:4px;font-weight:600;">${best ? "Longest streak in the team! 🏆 · Rekod terpanjang! " : ''}Finish today's daily tasks to keep it going · Jangan terlepas tugasan harian untuk teruskan</div>`;
+    } else {
+      const left = STREAK_MIN - n;
+      el.innerHTML = `<div style="display:inline-flex;align-items:center;gap:8px;margin-top:8px;padding:5px 11px;border-radius:999px;
+          background:var(--paper);border:1.5px dashed #F0B49A;">
+          <span style="font-size:17px;line-height:1;filter:grayscale(${n ? 0.4 : 1});opacity:${n ? 0.85 : 0.6};">🔥</span>
+          <span style="font-size:12.5px;font-weight:600;color:#B4441A;">${n ? n + ' day' + (n === 1 ? '' : 's') + ' · ' + left + ' more to light your flame' : 'Finish all your daily tasks 3 days in a row to light your flame'}</span>
+        </div>
+        <div style="font-size:11px;color:var(--muted);margin-top:3px;">${n ? 'Lagi ' + left + ' hari untuk dapat api 🔥' : 'Siapkan semua tugasan harian 3 hari berturut-turut untuk dapat api 🔥'}</div>`;
+    }
   }
   function honourCard(o){
     return `<div style="margin-top:10px;padding:11px 14px;border-radius:12px;display:flex;align-items:center;gap:12px;
@@ -4081,16 +4106,26 @@
       </div>
     </div>`;
   }
-  function honoursHtml(st, ps, teams, meId){
+  function honoursHtml(st, ps, teams, meId, mi){
     let html = '';
     if(ps && ps.top && ps.top.length){
       const mine = meId && ps.top.some(x => x.workerId === meId);
       const mName = new Date(ps.month + '-15T12:00:00Z').toLocaleDateString('en-GB', { month:'long', timeZone:'UTC' });
-      html += honourCard({ icon:'🛠️', bg:['#ECFDF5','#D1FAE5'], border:'#34D399', ink:'#047857',
+      html += honourCard({ icon:'🧠', bg:['#ECFDF5','#D1FAE5'], border:'#34D399', ink:'#047857',
         title:'Problem Solver of the Month · ' + mName, sub:'Penyelesai masalah bulan ini',
         names: ps.top.map(x => ({ name: x.name, mine: meId && x.workerId === meId })),
-        cheer: mine ? "That's you! 🛠️ Itu anda!" : '',
+        cheer: mine ? "That's you! 🧠 Itu anda!" : '',
         big: ps.top[0].count, small: 'solved · ' + ps.top[0].points + ' pts' });
+    }
+    if(mi && mi.top && mi.top.length){
+      const mine = meId && mi.top.some(x => x.workerId === meId);
+      const f1 = x => (Math.round(x * 10) / 10).toFixed(1);
+      html += honourCard({ icon:'📈', bg:['#FDF4FF','#FAE8FF'], border:'#E879F9', ink:'#A21CAF',
+        title:'Most Improved · this week', sub:'Paling meningkat minggu ini · score vs 7 days ago',
+        names: mi.top.map(x => ({ name: x.name, mine: meId && x.workerId === meId })),
+        cheer: mine ? 'That\'s you! Great progress 📈 · Syabas!' : '',
+        foot: mi.top.map(x => escapeHtml(x.name.split(' ')[0]) + ': ' + f1(x.from) + ' → ' + f1(x.to)).join(' &middot; '),
+        big: '+' + mi.top[0].rise.toFixed(1), small: 'score points' });
     }
     if(teams && teams.length){
       const win = teams.filter(t => t.place === 1);
@@ -4108,9 +4143,9 @@
   }
   async function fillHonours(elId, meId){
     if(!document.getElementById(elId)) return;
-    const [ps, teams] = await Promise.all([getProblemTop(), getTeamRanks()]);
+    const [ps, teams, mi] = await Promise.all([getProblemTop(), getTeamRanks(), getMostImproved()]);
     const el = document.getElementById(elId);
-    if(el) el.innerHTML = honoursHtml(null, ps, teams, meId);
+    if(el) el.innerHTML = honoursHtml(null, ps, teams, meId, mi);
   }
 
   async function fillDayTop(elId, meId){
@@ -4471,6 +4506,7 @@
       // out live: the season score and rank, and yesterday's top earner. Left
       // alone they would keep showing last season's numbers after the wipe.
       await saveDoc(K_SCORE_RANKS, { byWorker:{}, total:0, period:'season', updatedAt: new Date().toISOString() });
+      await saveDoc(K_SCORE_HIST, { days: {} });   // a new season starts its own comparison
       cacheDrop(K_DAY_TOP);
       await saveDoc(K_DAY_TOP, { v: 4, date: workYesterday(), top: [], podium: [], builtAt: new Date().toISOString(), reset: true });
 
@@ -7606,6 +7642,7 @@
       <div style="margin-top:10px;">
         <div class="worker-name" style="font-size:19px;">${escapeHtml(worker.name)}</div>
         <div class="worker-role">${escapeHtml(worker.role||'')}</div>
+        <div id="wp-streak"></div>
         ${myRankTitle ? `<div class="rank-title">${myRankTitle.emoji} Rank: ${escapeHtml(myRankTitle.label)}</div>` : ''}
         <div class="help" style="margin-top:6px;margin-bottom:0;">Currently ranked #${myRank} of ${allWorkers.length}</div>
         ${seasonEndNoticeHtml()}
@@ -8186,6 +8223,7 @@
     fillDayTop('wp-daytop', worker.id);
     fillExtraKing('wp-xking', worker.id);
     fillHonours('wp-honours', worker.id);
+    fillMyStreak('wp-streak', worker.id);
     // If nobody has refreshed the scores yet this morning, this phone does it
     // in the background; the new score shows on the next open.
     setTimeout(() => refreshScoresIfDue(null), 4000);
@@ -14601,7 +14639,51 @@
       });
       await saveDoc(K_SCORE_RANKS,
         { byWorker, total: rows.length, period: periodKey, updatedAt: new Date().toISOString() });
+      await saveScoreSnapshot(byWorker);
     }catch(e){ console.error('Could not publish score ranks:', e); }
+  }
+  // One score per person per day, kept two weeks, for Most Improved. The
+  // day's entry is simply overwritten by each publish, so it ends up holding
+  // that day's last score.
+  const K_SCORE_HIST = 'perf-score-history';
+  const scoreOf = o => o ? (typeof o.exact === 'number' ? o.exact : o.score) : null;
+  async function saveScoreSnapshot(byWorker){
+    try{
+      const d = await db.collection('appdata').doc(K_SCORE_HIST).get();
+      const v = (d.exists && d.data().value) || {};
+      const days = v.days || {};
+      const snap = {};
+      Object.keys(byWorker).forEach(id => { const x = scoreOf(byWorker[id]); if(typeof x === 'number' && isFinite(x)) snap[id] = Math.round(x * 100) / 100; });
+      days[todayStr()] = snap;
+      const keep = addDaysMY(todayStr(), -14);
+      Object.keys(days).forEach(k => { if(k < keep) delete days[k]; });
+      await saveDoc(K_SCORE_HIST, { days });
+    }catch(e){ console.error('Score snapshot skipped:', e); }
+  }
+  // Most Improved: the biggest rise in season score against 7 days ago (or
+  // the nearest earlier day on file, up to 10 days back). Nothing until the
+  // app has a week of history.
+  async function getMostImproved(){
+    try{
+      const [ranks, workers, hd] = await Promise.all([getScoreRanks(), getWorkers(),
+        db.collection('appdata').doc(K_SCORE_HIST).get()]);
+      const days = ((hd.exists && hd.data().value) || {}).days || {};
+      const today = todayStr(), want = addDaysMY(today, -7), oldest = addDaysMY(today, -10);
+      const base = Object.keys(days).filter(k => k <= want && k >= oldest).sort().pop();
+      if(!base) return null;
+      const then = days[base] || {}, now = (ranks && ranks.byWorker) || {};
+      const active = new Map(workers.filter(w => !w.disabled).map(w => [w.id, w]));
+      const rows = [];
+      active.forEach((w, id) => {
+        const a = then[id], b = scoreOf(now[id]);
+        if(typeof a !== 'number' || typeof b !== 'number') return;
+        const rise = Math.round((b - a) * 10) / 10;
+        if(rise >= 1) rows.push({ workerId: id, name: w.name || '', from: a, to: b, rise });
+      });
+      const best = rows.reduce((m, r) => Math.max(m, r.rise), 0);
+      const top = rows.filter(r => r.rise === best).sort((x, y) => x.name.localeCompare(y.name));
+      return { since: base, top };
+    }catch(e){ console.error('Most improved:', e); return null; }
   }
   async function getScoreRanks(){
     try{
