@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-03e';
+  const APP_BUILD = '2026-12-04a';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -3284,13 +3284,46 @@
   // the ledger write succeeds — so this only puts the status right and clears
   // the fail record. No points are added. Once per tab, on admin open.
   let _failedApprovedHealed = false;
+  // A daily task failed while another copy of the same task, same person,
+  // same day, was approved (two copies after a task was changed mid-day).
+  // Looks back two weeks; each worker's submissions are read once.
+  async function healFailsWithApprovedTwin(){
+    try{
+      const fails = await getFails();
+      const since = new Date(Date.now() - 14 * 86400000).toISOString();
+      const cand = fails.filter(f => f.type === 'daily' && f.taskDate && f.title && String(f.failedAt || '') >= since);
+      if(!cand.length) return 0;
+      const norm = x => String(x || '').trim().toLowerCase();
+      const byWorker = {};
+      for(const w of [...new Set(cand.map(f => f.workerId))]){
+        const snap = await db.collection(SUBS_COLLECTION).where('workerId', '==', w).get();
+        byWorker[w] = snap.docs.map(d => d.data()).filter(x => x && x.status === 'approved' && x.submittedAt);
+      }
+      const drop = new Set();
+      cand.forEach(f => {
+        const hit = (byWorker[f.workerId] || []).some(x =>
+          (norm(x.taskTitle) === norm(f.title) || (f.templateId && x.templateId === f.templateId)) &&
+          dailyDayOfSubmission(x.submittedAt) === f.taskDate);
+        if(hit) drop.add(f.id);
+      });
+      if(!drop.size) return 0;
+      const fresh = await getFails();
+      const failedIds = fresh.filter(f => drop.has(f.id)).map(f => f.targetId).filter(Boolean);
+      await setFailsAndCounts(fresh.filter(f => !drop.has(f.id)));
+      if(failedIds.length) await applyTargetDeltas({ removeIds: failedIds });
+      await recomputeAndPublishScores();
+      adminLog('Removed fails for work approved on another copy', drop.size + ' fail(s)', 'review');
+      return drop.size;
+    }catch(e){ console.error('Approved-twin fail repair skipped:', e); return 0; }
+  }
   async function healFailedButApproved(){
     if(_failedApprovedHealed) return 0;
     _failedApprovedHealed = true;
     try{
       const targets = await getListStrict(K_TARGETS);
+      const twinFixed = await healFailsWithApprovedTwin();
       const suspects = targets.filter(t => t.status === 'failed' && !t.isAfterHours);
-      if(!suspects.length) return 0;
+      if(!suspects.length) return twinFixed;
       const fix = {};
       for(const t of suspects){
         const snap = await db.collection(SUBS_COLLECTION).where('targetId', '==', t.id).get();
@@ -3303,7 +3336,7 @@
         }
       }
       const ids = Object.keys(fix);
-      if(!ids.length) return 0;
+      if(!ids.length) return twinFixed;
       await applyTargetDeltas({ statusChanges: fix });
       const fails = await getFails();
       const kept = fails.filter(f => !fix[f.targetId]);
@@ -4771,6 +4804,24 @@
       (t.templateId && pendingByTemplate.has(t.workerId + '::' + t.templateId + '::' + t.createdAt)) ||
       (t.templateId && pendingOrphanDay.has(t.workerId + '::tpl::' + t.templateId + '::' + t.createdAt)) ||
       pendingOrphanDay.has(t.workerId + '::ttl::' + t.title + '::' + t.createdAt);
+    // A twin copy of the same task, same person, same day or week, that was
+    // already approved. Two copies can exist when a task is changed or
+    // re-added mid-day: the worker sends one up, the other is left behind,
+    // and without this the leftover failed at 5am even though the work was
+    // approved.
+    const approvedTwin = new Set();
+    targets.forEach(x => {
+      if(x.status !== 'achieved') return;
+      const when = x.isDaily ? x.createdAt : (x.isWeekly ? x.weekOf : null);
+      if(!when) return;
+      approvedTwin.add(x.workerId + '::ttl::' + String(x.title || '').trim().toLowerCase() + '::' + when);
+      if(x.templateId) approvedTwin.add(x.workerId + '::tpl::' + x.templateId + '::' + when);
+    });
+    const hasApprovedTwin = t => {
+      const when = t.isDaily ? t.createdAt : t.weekOf;
+      return approvedTwin.has(t.workerId + '::ttl::' + String(t.title || '').trim().toLowerCase() + '::' + when) ||
+        (t.templateId && approvedTwin.has(t.workerId + '::tpl::' + t.templateId + '::' + when));
+    };
     // Recorded so the final save can be applied as a merge rather than an
     // overwrite — otherwise a concurrent approval can be undone.
     const dRemove = [], dStatus = {}, dAdd = [];
@@ -5059,6 +5110,11 @@
       // written twice — the test below covers it, and the tests prove it.
       const closed = t.isDaily && t.status==='active'
         && dailyClosed(t.createdAt, today, minutesOfDay);
+      if(closed && !hasPendingWork(t) && hasApprovedTwin(t)){
+        targetsChanged = true;
+        dRemove.push(t.id);
+        return false;
+      }
       if(closed && !hasPendingWork(t)){
         // Marked failed and kept on screen rather than deleted, so the worker
         // can see what they missed. Cleared at 5am with the rest of the day.
@@ -5085,6 +5141,11 @@
         && todayDow === 0 && minutesOfDay >= WEEK_EXPIRE_MINUTES; // Sunday after 9pm
       const weeklyProtected = t.everSubmitted && t.weekOf === thisWeekMonday
         && !(dayOfWeekMY(today) === 0 && minutesOfDay >= WEEK_EXPIRE_MINUTES);
+      if((isOlderWeek || isThisWeekPastExpiry) && !hasPendingWork(t) && !weeklyProtected && hasApprovedTwin(t)){
+        targetsChanged = true;
+        dRemove.push(t.id);
+        return false;
+      }
       if((isOlderWeek || isThisWeekPastExpiry) && !hasPendingWork(t) && !weeklyProtected){
         targetsChanged = true;
         const atW = new Date().toISOString();
