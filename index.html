@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-03a';
+  const APP_BUILD = '2026-12-03c';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -3853,6 +3853,56 @@
           ${meRow.place === 1 ? "You're No. 1! Well done 🎉 · Anda No. 1! Syabas" : `You made the top 3 🎉 · Anda dalam 3 teratas`}</div>` : ''}
       </div>`;
   }
+  // ---- King of Extra Work ----
+  // Whoever has the most points from approved extra-work claims this season
+  // (ties share the crown). Worked out at most once a day and saved, so a
+  // worker opening the app reads one small document, not every claim; an
+  // approval marks it stale so a new king shows straight away.
+  const K_EXTRA_KING = 'perf-extra-king';
+  async function getExtraKing(){
+    try{
+      const d = await db.collection('appdata').doc(K_EXTRA_KING).get();
+      const v = d.exists ? d.data().value : null;
+      if(v && v.date === todayStr() && v.v === 1) return v;
+      const tot = await getExtraTotals();
+      const workers = await getWorkers();
+      const active = new Map(workers.map(w => [w.id, w]));
+      const rows = Object.entries(tot).filter(([id, o]) => active.has(id) && o.pts > 0);
+      const best = rows.reduce((m, [, o]) => Math.max(m, o.pts), 0);
+      const king = best > 0 ? rows.filter(([, o]) => o.pts === best)
+        .map(([id, o]) => ({ workerId: id, name: active.get(id).name || '', points: o.pts, claims: o.n })) : [];
+      const out = { v: 1, date: todayStr(), king, builtAt: new Date().toISOString() };
+      saveDoc(K_EXTRA_KING, out);
+      return out;
+    }catch(e){ console.error('King of extra work:', e); return null; }
+  }
+  function extraKingHtml(k, meId){
+    if(!k || !k.king || !k.king.length) return '';
+    const mine = meId && k.king.some(x => x.workerId === meId);
+    return `<div style="margin-top:10px;padding:11px 14px;border-radius:12px;display:flex;align-items:center;gap:12px;
+        background:linear-gradient(135deg,#EEF2FF,#E0E7FF);border:1.5px solid #818CF8;">
+      <div style="font-size:30px;line-height:1;">👑</div>
+      <div style="flex:1;min-width:0;">
+        <div style="font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#4338CA;">King of Extra Work · this season</div>
+        <div style="font-size:10.5px;color:#4338CA;">Raja kerja tambahan musim ini</div>
+        ${k.king.map(x => `<div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:16px;color:var(--ink);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+          ${escapeHtml(x.name)}${meId && x.workerId === meId ? ' <span style="font-size:11px;color:#4338CA;">(you · anda)</span>' : ''}</div>`).join('')}
+        ${mine ? `<div style="font-size:12px;font-weight:600;color:#4338CA;margin-top:3px;">That's you! 👑 Itu anda!</div>` : ''}
+      </div>
+      <div style="text-align:right;">
+        <div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:19px;color:#4338CA;">${k.king[0].points}</div>
+        <div style="font-size:10.5px;color:#4338CA;">pts · ${k.king[0].claims} claim${k.king[0].claims===1?'':'s'}</div>
+      </div>
+    </div>`;
+  }
+  async function fillExtraKing(elId, meId){
+    const el = document.getElementById(elId);
+    if(!el) return;
+    const k = await getExtraKing();
+    const now = document.getElementById(elId);
+    if(now) now.innerHTML = extraKingHtml(k, meId);
+  }
+
   async function fillDayTop(elId, meId){
     const dt = await getDayTop();
     const el = document.getElementById(elId);
@@ -5594,8 +5644,22 @@
   }
   const PERIODS = [
     { key:'lifetime', label:'Lifetime' },
-    { key:'sidequest', label:'Challenger Task' },
+    { key:'extra', label:'Extra Work' },
   ];
+  // Approved extra-work claims this season, per person: how many, and the
+  // points they brought in. The "Extra Work" leaderboard ranks on points.
+  async function getExtraTotals(){
+    const out = {};
+    try{
+      const snap = await db.collection(EXTRA_COLLECTION).where('status','==','approved').get();
+      snap.docs.forEach(d => { const c = d.data(); if(!c || !c.workerId) return;
+        const o = out[c.workerId] || (out[c.workerId] = { n:0, pts:0, last:'' });
+        o.n++; o.pts += Number(c.points) || 0;
+        const at = c.reviewedAt || c.submittedAt || '';
+        if(at > o.last) o.last = at; });
+    }catch(e){ console.error('Extra work totals:', e); }
+    return out;
+  }
   // Tie-break for the "Challenger Task" leaderboard mode — ranked by count
   // of completed challenger tasks, so ties there are broken by whoever's
   // most recent completion happened earliest.
@@ -6463,6 +6527,7 @@
     await ref.update({ status: 'approved', points: pts, reviewedAt: new Date().toISOString(),
       reviewedBy: (CURRENT_ADMIN && CURRENT_ADMIN.name) || 'admin',
       ...(remark ? { remark } : {}) });
+    saveDoc(K_EXTRA_KING, { date: 'stale' });   // the crown may have changed hands
   }
   async function rejectExtraClaim(id, remark){
     const ref = db.collection(EXTRA_COLLECTION).doc(id);
@@ -7297,6 +7362,7 @@
         ${seasonEndNoticeHtml()}
       </div>
       <div id="wp-daytop" style="margin-top:14px;"></div>
+      <div id="wp-xking"></div>
 
       ${(myTeam.length > 0 || extraIds.length > 0) ? `
       <div class="card" style="margin-top:14px;margin-bottom:0;border:1.5px solid var(--amber);background:#FFFAF0;">
@@ -7869,6 +7935,7 @@
 
     wireBuildTag();
     fillDayTop('wp-daytop', worker.id);
+    fillExtraKing('wp-xking', worker.id);
     // If nobody has refreshed the scores yet this morning, this phone does it
     // in the background; the new score shows on the next open.
     setTimeout(() => refreshScoresIfDue(null), 4000);
@@ -8261,6 +8328,7 @@
   }
 
   async function renderWorkerLeaderboard(body, worker, period, group){
+    if(period !== 'extra') period = 'lifetime';
     period = period || 'lifetime';
     body.innerHTML = `<div class="empty">Loading leaderboard…</div>`;
     const [workers, totals, targets, badges, archive] = await Promise.all([getWorkers(), getTotalsEnsured(), getTargetsForDisplay(), getBadges(), getTargetArchive()]);
@@ -8282,6 +8350,7 @@
     const wReached = id => totals ? ((totals.byWorker[id]||{}).reachedAt || '') : idxReachedAt(lIdx, id, null);
     const wBalance = id => totals ? ((totals.byWorker[id]||{}).balance || 0) : balanceFor(ledger, id);
     const tIdx = buildTargetIndex(targets);
+    const xw = period === 'extra' ? await getExtraTotals() : {};
     const cutoff = null; // neither Lifetime nor Challenger Task is date-filtered
 
     const lifetimeRanked = groupWorkers.map(w=>({ id:w.id, earned: wEarned(w.id), reachedAt: wReached(w.id) })).sort((a,b)=> b.earned - a.earned || a.reachedAt.localeCompare(b.reachedAt));
@@ -8294,13 +8363,15 @@
       targetsAchieved: (tIdx[w.id] ? tIdx[w.id].achieved : 0) + archiveCountFor(archive, w.id, 'achieved'),
       sideQuestsAchieved: (tIdx[w.id] ? tIdx[w.id].sideQuests : 0) + archiveCountFor(archive, w.id, 'sideQuests'),
       lifetimeRank: lifetimeRankMap[w.id],
-      reachedAtPeriod: period==='sidequest' ? idxSideQuestReachedAt(tIdx, w.id) : wReached(w.id)
-    })).sort((a,b)=> period==='sidequest'
-      ? (b.sideQuestsAchieved - a.sideQuestsAchieved || a.reachedAtPeriod.localeCompare(b.reachedAtPeriod))
+      extraPts: (xw[w.id] || {}).pts || 0,
+      extraN: (xw[w.id] || {}).n || 0,
+      reachedAtPeriod: period==='extra' ? ((xw[w.id] || {}).last || '~') : wReached(w.id)
+    })).sort((a,b)=> period==='extra'
+      ? (b.extraPts - a.extraPts || b.extraN - a.extraN || a.reachedAtPeriod.localeCompare(b.reachedAtPeriod))
       : (b.earnedPeriod - a.earnedPeriod || a.reachedAtPeriod.localeCompare(b.reachedAtPeriod)));
     ranked.forEach((w,i)=> w.periodRank = i+1);
     const top20 = ranked;   // everyone, not just the top 20
-    const periodLabel = { lifetime:'All Time', sidequest:'Challenger Tasks' }[period];
+    const periodLabel = { lifetime:'All Time', extra:'Extra Work' }[period];
 
     body.innerHTML = `
       <a class="backlink" href="#" id="wp-back">&lsaquo; Back to my dashboard</a>
@@ -8313,7 +8384,7 @@
       <div class="toggle-group" id="wp-lb-period-toggle">
         ${PERIODS.map(p=>`<div class="toggle-opt${p.key===period?' selected':''}" data-period="${p.key}" style="${p.key===period?'border-color:var(--amber);color:var(--amber-dark);background:#FFF6E8;':''}">${p.label}</div>`).join('')}
       </div>
-      <div class="help" style="margin-top:0;">All ${top20.length} &middot; ranked by ${period==='sidequest' ? 'challenger tasks completed' : periodLabel.toLowerCase()+' points'}</div>
+      <div class="help" style="margin-top:0;">All ${top20.length} &middot; ranked by ${period==='extra' ? 'extra work points (approved claims this season)' : periodLabel.toLowerCase()+' points'}</div>
       <div id="wp-lb-list"></div>
     `;
     document.getElementById('wp-back').onclick = (e)=>{ e.preventDefault(); renderWorkerDashboard(body, worker); };
@@ -8343,8 +8414,8 @@
             <div class="rank-role">${escapeHtml(w.role||'')}</div>
             ${topBadge ? `<div class="rank-badges"><span class="em" title="${escapeHtml(topBadge.label)}">${topBadge.emoji}</span></div>` : ''}
           </div>
-          ${period==='sidequest'
-            ? `<div class="rank-points"><div class="n">${w.sideQuestsAchieved}</div><div class="l">completed</div></div>`
+          ${period==='extra'
+            ? `<div class="rank-points"><div class="n">${w.extraPts}</div><div class="l">pts &middot; ${w.extraN} claim${w.extraN===1?'':'s'}</div></div>`
             : `<div class="rank-points"><div class="n">${w.earnedPeriod}</div><div class="l">pts</div></div>`}
         </div>`;
     }).join('');
@@ -8471,6 +8542,7 @@
           background:#FFF3DD;color:var(--amber-dark);border-radius:8px;
           font-size:12px;font-weight:600;"></div>
         <div id="admin-daytop" style="margin:10px 0 0;"></div>
+        <div id="admin-xking"></div>
         <div class="content">
           <div class="view" id="view-leaderboard"></div>
           <div class="view" id="view-workers"></div>
@@ -8493,7 +8565,8 @@
     wireBuildTag();
     { const fv = document.getElementById('view-' + FIRST_VIEW); if(fv) fv.classList.add('active'); }
     fillDayTop('admin-daytop', null);
-    if(FIRST_VIEW !== 'leaderboard'){ const dt = document.getElementById('admin-daytop'); if(dt) dt.style.display = 'none'; }
+    fillExtraKing('admin-xking', null);
+    if(FIRST_VIEW !== 'leaderboard') ['admin-daytop','admin-xking'].forEach(id => { const x = document.getElementById(id); if(x) x.style.display = 'none'; });
     healTotalsDaily();
     healFailedButApproved();
     // Signing out is now a tap on your own name rather than a separate
@@ -8526,8 +8599,8 @@
         t.classList.add('active');
         document.getElementById('view-'+t.dataset.view).classList.add('active');
         // Yesterday's top earner belongs with the rankings, not above every tab.
-        const dtEl = document.getElementById('admin-daytop');
-        if(dtEl) dtEl.style.display = t.dataset.view === 'leaderboard' ? '' : 'none';
+        ['admin-daytop','admin-xking'].forEach(id => { const x = document.getElementById(id);
+          if(x) x.style.display = t.dataset.view === 'leaderboard' ? '' : 'none'; });
         renderView(t.dataset.view);
       };
     });
@@ -9902,6 +9975,7 @@
 
   // ---- Leaderboard ----
   async function renderLeaderboard(period, group){
+    if(period !== 'extra') period = 'lifetime';
     period = period || 'lifetime';
     group = group || 'workers';
     const el = document.getElementById('view-leaderboard');
@@ -9931,6 +10005,7 @@
     const wReached = id => totals ? ((totals.byWorker[id]||{}).reachedAt || '') : idxReachedAt(lIdx, id, null);
     const wBalance = id => totals ? ((totals.byWorker[id]||{}).balance || 0) : balanceFor(ledger, id);
     const tIdx = buildTargetIndex(targets);
+    const xw = period === 'extra' ? await getExtraTotals() : {};
     const cutoff = null; // neither Lifetime nor Challenger Task is date-filtered
 
     const lifetimeRanked = workers.map(w=>({ id:w.id, earned: wEarned(w.id), reachedAt: wReached(w.id) })).sort((a,b)=> b.earned - a.earned || a.reachedAt.localeCompare(b.reachedAt));
@@ -9944,9 +10019,11 @@
       targetsAchieved: (tIdx[w.id] ? tIdx[w.id].achieved : 0) + archiveCountFor(archive, w.id, 'achieved'),
       sideQuestsAchieved: (tIdx[w.id] ? tIdx[w.id].sideQuests : 0) + archiveCountFor(archive, w.id, 'sideQuests'),
       lifetimeRank: lifetimeRankMap[w.id],
-      reachedAtPeriod: period==='sidequest' ? idxSideQuestReachedAt(tIdx, w.id) : wReached(w.id)
-    })).sort((a,b)=> period==='sidequest'
-      ? (b.sideQuestsAchieved - a.sideQuestsAchieved || a.reachedAtPeriod.localeCompare(b.reachedAtPeriod))
+      extraPts: (xw[w.id] || {}).pts || 0,
+      extraN: (xw[w.id] || {}).n || 0,
+      reachedAtPeriod: period==='extra' ? ((xw[w.id] || {}).last || '~') : wReached(w.id)
+    })).sort((a,b)=> period==='extra'
+      ? (b.extraPts - a.extraPts || b.extraN - a.extraN || a.reachedAtPeriod.localeCompare(b.reachedAtPeriod))
       : (b.earnedPeriod - a.earnedPeriod || a.reachedAtPeriod.localeCompare(b.reachedAtPeriod)));
     periodRanked.forEach((w,i)=> w.periodRank = i+1);
     const top20 = periodRanked;   // everyone, not just the top 20
@@ -9954,24 +10031,24 @@
     const periodTargets = targets.filter(t=> t.status==='achieved' && t.achievedAt && (cutoff===null || t.achievedAt >= cutoff)).length;
     const periodTotalPts = periodRanked.reduce((s,w)=>s+w.earnedPeriod,0);
     const totalSideQuests = targets.filter(t=>t.status==='achieved' && t.sideQuestId).length;
-    const periodLeader = period==='sidequest'
-      ? (periodRanked[0] && periodRanked[0].sideQuestsAchieved>0 ? periodRanked[0] : null)
+    const periodLeader = period==='extra'
+      ? (periodRanked[0] && periodRanked[0].extraPts>0 ? periodRanked[0] : null)
       : (periodRanked[0] && periodRanked[0].earnedPeriod>0 ? periodRanked[0] : null);
-    const periodLabel = { lifetime:'All Time', sidequest:'Challenger Tasks' }[period];
+    const periodLabel = { lifetime:'All Time', extra:'Extra Work' }[period];
 
     el.innerHTML = `
       <div class="week-card">
         <div class="week-eyebrow">${periodLabel}</div>
         <div class="week-stats">
-          ${period==='sidequest' ? `
-            <div class="week-stat"><div class="n">${totalSideQuests}</div><div class="l">Challenger tasks completed</div></div>
-            <div class="week-stat"><div class="n">${workers.length}</div><div class="l">Team members</div></div>
+          ${period==='extra' ? `
+            <div class="week-stat"><div class="n">${periodRanked.reduce((a,w)=>a+w.extraN,0)}</div><div class="l">Extra work claims approved</div></div>
+            <div class="week-stat"><div class="n">${periodRanked.reduce((a,w)=>a+w.extraPts,0)}</div><div class="l">Points from extra work</div></div>
           ` : `
             <div class="week-stat"><div class="n">${periodTotalPts}</div><div class="l">Points earned</div></div>
             <div class="week-stat"><div class="n">${periodTargets}</div><div class="l">Targets hit</div></div>
           `}
         </div>
-        ${periodLeader ? `<div class="week-leader">${periodLabel} leader: <strong>${escapeHtml(periodLeader.name)}</strong> &middot; ${period==='sidequest' ? periodLeader.sideQuestsAchieved+' completed' : periodLeader.earnedPeriod+' pts'}</div>` : `<div class="week-leader">${period==='sidequest' ? 'No challenger tasks completed yet.' : 'No points earned yet in this period.'}</div>`}
+        ${periodLeader ? `<div class="week-leader">${periodLabel} leader: <strong>${escapeHtml(periodLeader.name)}</strong> &middot; ${period==='extra' ? periodLeader.extraPts+' pts from '+periodLeader.extraN+' claim'+(periodLeader.extraN===1?'':'s') : periodLeader.earnedPeriod+' pts'}</div>` : `<div class="week-leader">${period==='extra' ? 'No extra work approved yet this season.' : 'No points earned yet in this period.'}</div>`}
       </div>
       <div class="stat-strip">
         <div class="stat"><div class="n">${allWorkers.length}</div><div class="l">Team members</div></div>
@@ -9986,7 +10063,7 @@
       <div class="toggle-group" id="lb-period-toggle">
         ${PERIODS.map(p=>`<div class="toggle-opt${p.key===period?' selected':''}" data-period="${p.key}" style="${p.key===period?'border-color:var(--amber);color:var(--amber-dark);background:#FFF6E8;':''}">${p.label}</div>`).join('')}
       </div>
-      <div class="eyebrow" style="margin-bottom:10px;">All ${top20.length} &middot; ranked by ${period==='sidequest' ? 'challenger tasks completed' : periodLabel.toLowerCase()+' points'}</div>
+      <div class="eyebrow" style="margin-bottom:10px;">All ${top20.length} &middot; ranked by ${period==='extra' ? 'extra work points (approved claims this season)' : periodLabel.toLowerCase()+' points'}</div>
       <div id="lb-list"></div>
       <div class="card" style="margin-top:16px;">
         <div class="eyebrow" style="margin-bottom:6px;">Worker access</div>
@@ -10021,8 +10098,8 @@
             <div class="rank-role">${escapeHtml(w.role||'')}</div>
             ${topBadge ? `<div class="rank-badges"><span class="em" title="${escapeHtml(topBadge.label)}">${topBadge.emoji}</span></div>` : ''}
           </div>
-          ${period==='sidequest'
-            ? `<div class="rank-points"><div class="n">${w.sideQuestsAchieved}</div><div class="l">completed</div></div>`
+          ${period==='extra'
+            ? `<div class="rank-points"><div class="n">${w.extraPts}</div><div class="l">pts &middot; ${w.extraN} claim${w.extraN===1?'':'s'}</div></div>`
             : `<div class="rank-points"><div class="n">${w.earnedPeriod}</div><div class="l">pts &middot; ${w.balance} bal.</div></div>`}
         </div>`;
     }).join('');
