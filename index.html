@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-03c';
+  const APP_BUILD = '2026-12-03d';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -6440,8 +6440,9 @@
           <div class="field"><label>Date it happened · Tarikh ia berlaku</label>
             <input type="date" id="xw-date" value="${today}" min="${minDate}" max="${today}"></div>
           <div class="field"><label>Details · Butiran</label>
-            <textarea id="xw-note" rows="2" maxlength="200"
-              placeholder="e.g. Covered Aina at the counter / cth. Ganti Aina di kaunter"></textarea></div>
+            <textarea id="xw-note" rows="4" maxlength="400"
+              placeholder="e.g. Covered Aina at the counter / cth. Ganti Aina di kaunter"></textarea>
+            <div id="xw-note-count" style="text-align:right;font-size:11px;color:var(--muted);margin-top:3px;">0 / 400</div></div>
           <div class="file-drop">
             <div style="font-size:12.5px;color:var(--muted);">Photo as proof (required) · Gambar sebagai bukti (wajib)</div>
             <input type="file" accept="image/*" id="xw-file">
@@ -6468,6 +6469,13 @@
           x.classList.toggle('btn-primary', x === b); x.classList.toggle('btn-ghost', x !== b); });
         drawOpts();
       });
+      // Characters used so far, so nobody is cut off mid-sentence without knowing why.
+      const noteEl = document.getElementById('xw-note'), noteCount = document.getElementById('xw-note-count');
+      if(noteEl && noteCount) noteEl.oninput = () => {
+        const n = noteEl.value.length;
+        noteCount.textContent = n + ' / 400';
+        noteCount.style.color = n >= 380 ? 'var(--red)' : 'var(--muted)';
+      };
       const fileEl = document.getElementById('xw-file');
       fileEl.onchange = async () => {
         if(!fileEl.files[0]) return;
@@ -6479,7 +6487,7 @@
       const sendEl = document.getElementById('xw-send');
       sendEl.onclick = async () => {
         const date = document.getElementById('xw-date').value;
-        const note = document.getElementById('xw-note').value.trim();
+        const note = document.getElementById('xw-note').value.trim().slice(0, 400);
         if(!kind) return fail('Pick what you did.', 'Pilih apa yang anda buat.');
         if(!opt) return fail('Pick how long it took.', 'Pilih berapa lama.');
         if(!date || date > today || date < minDate) return fail(`Pick the date it happened, within the last ${EXTRA_MAX_DAYS_BACK} days.`,
