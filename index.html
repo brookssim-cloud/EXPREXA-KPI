@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-03d';
+  const APP_BUILD = '2026-12-03e';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -911,11 +911,17 @@
   // shift pattern more than performance: someone on nights submitted late
   // every day by definition. Its weight went to the two parts that say
   // whether the work was done and whether it was right.
+  //
+  // Challenger tasks were 10 of these and were taken out (Dec 2026). They
+  // are not handed out evenly, so only some people were ever measured on
+  // them, and the measure was finished ÷ accepted — someone who volunteered
+  // for three and dropped one scored lower than someone who never
+  // volunteered at all. Challenger work is rewarded with points, the
+  // leaderboard and the season report instead; the score is now the same
+  // two parts for everyone. Quality went from 30 to 40.
   const SCORE_WEIGHTS = {
     reliability: 60,   // approved daily/weekly tasks vs assigned (misses included)
-    quality:     30,   // share accepted first time — rushing a sloppy
-                       // submission now costs more than it ever did
-    challenger:  10    // challenger tasks completed vs accepted
+    quality:     40    // share accepted first time, less quality issues
   };
   // How a component is written on a card.
   //
@@ -2432,7 +2438,7 @@
       ].filter(Boolean));
       // Same rule as the review side: an after-hours entry is recognition and
       // leaves no mark on the submission tallies the score is built from.
-      if(!opts.skipStats && !isAfterHoursSubId(sub.id)){
+      if(!opts.skipStats && !isAfterHoursSubId(sub.id) && meta.taskKind !== 'sidequest'){
         const ps = promptScoreFor(sub.submittedAt, meta.taskKind);
         bumpSubStats(sub.workerId, ps === null
           ? { subs: 1 }
@@ -2468,11 +2474,12 @@
       // Keep the running tallies in step when a submission is reviewed.
       if(changes.status === 'approved' || changes.status === 'rejected'){
         try{
-          let wid = knownWorkerId || null;
-          if(!wid){
-            const doc = await db.collection(SUBS_COLLECTION).doc(id).get();
-            wid = doc.exists ? doc.data().workerId : null;
-          }
+          // Read the submission for its worker and its kind: challenger work
+          // is kept out of the score (Dec 2026), Quality included.
+          const doc = await db.collection(SUBS_COLLECTION).doc(id).get();
+          const sd0 = doc.exists ? doc.data() : {};
+          let wid = knownWorkerId || sd0.workerId || null;
+          if(sd0.taskKind === 'sidequest') wid = null;
           // After-hours entries are recognition, not measured work: they must
           // not move Quality, in either direction. Decided from the id rather
           // than from a flag each caller remembers to pass, because there are
@@ -3664,6 +3671,9 @@
     const byWorker = {};
     snap.docs.forEach(d=>{
       const x = d.data();
+      // Same rules as the live tallies: Problem solver and challenger work
+      // never count towards the score.
+      if(!x || !x.workerId || isAfterHoursSubId(d.id) || x.taskKind === 'sidequest' || x.taskKind === 'afterhours') return;
       const e = byWorker[x.workerId] = byWorker[x.workerId] ||
         { subs:0, promptSum:0, promptCount:0, reviewed:0, rejected:0 };
       e.subs++;
@@ -3674,8 +3684,22 @@
         if(x.status === 'rejected') e.rejected++;
       }
     });
-    await saveDoc(K_SUB_STATS, { byWorker, rebuiltAt: new Date().toISOString() });
+    await saveDoc(K_SUB_STATS, { byWorker, rebuiltAt: new Date().toISOString(), v: 2 });
     return { byWorker };
+  }
+  // One-off on admin open: tallies kept before challenger work was taken out
+  // of the score still hold challenger submissions. Rebuild them once.
+  let _statsV2Checked = false;
+  async function upgradeSubStatsOnce(){
+    if(_statsV2Checked) return; _statsV2Checked = true;
+    try{
+      const d = await db.collection('appdata').doc(K_SUB_STATS).get();
+      const v = d.exists ? d.data().value : null;
+      if(v && v.v === 2) return;
+      await rebuildSubStats();
+      cacheDrop(K_SUB_STATS);
+      recomputeAndPublishScores();
+    }catch(e){ console.error('Submission tallies upgrade skipped:', e); }
   }
 
   const K_QUALITY_ISSUES = 'perf-quality-issues';
@@ -5494,7 +5518,10 @@
       + (!cutoffDate && archive && archive.byWorker && archive.byWorker[workerId]
           ? (archive.byWorker[workerId].afterHours || 0) : 0);
 
-    const parts = { reliability, quality, challenger };
+    // The challenger rate is still worked out (seasons closed before Dec 2026
+    // show it), but it is not one of the parts any more.
+    void challenger;
+    const parts = { reliability, quality };
     // Skip components with no data and renormalise, so an unscored area
     // neither helps nor hurts.
     let total = 0, weightUsed = 0;
@@ -6654,7 +6681,7 @@
             <div style="font-weight:700;font-size:20px;color:var(--amber-dark);">${logged.length}</div>
             <div style="font-size:11px;color:var(--muted);">Quality issues · Isu kualiti</div></div>
         </div>
-        <div class="help" style="margin:0 0 4px;">Each one lowers your Quality score (30% of your score). <span style="color:#0f766e;">Setiap satu menurunkan skor Kualiti anda.</span></div>
+        <div class="help" style="margin:0 0 4px;">Each one lowers your Quality score (40% of your score). <span style="color:#0f766e;">Setiap satu menurunkan skor Kualiti anda.</span></div>
         ${all.slice(0, 20).map(x => `
           <div style="padding:8px 0;border-top:1px solid var(--line);">
             <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline;">
@@ -7421,7 +7448,6 @@
           <div style="margin-top:10px;">
             ${bar('Reliability', myScore.parts.reliability)}
             ${bar('Quality', myScore.parts.quality)}
-            ${bar('Challenger', myScore.parts.challenger)}
           </div>
           <div class="help" style="margin-top:10px;margin-bottom:0;">Based on how much of your own work you complete, not how much you're given — so it's fair whoever you're compared with.</div>
         </div>`;
@@ -8577,6 +8603,7 @@
     if(FIRST_VIEW !== 'leaderboard') ['admin-daytop','admin-xking'].forEach(id => { const x = document.getElementById(id); if(x) x.style.display = 'none'; });
     healTotalsDaily();
     healFailedButApproved();
+    upgradeSubStatsOnce();
     // Signing out is now a tap on your own name rather than a separate
     // word, which is how the forwarding board does it — so it asks first.
     const soEl = document.getElementById('admin-signout');
@@ -14391,7 +14418,7 @@
     ]);
 
     const exclude = scoreExcludeGet();
-    const anyExcluded = exclude.daily || exclude.weekly || exclude.challenger;
+    const anyExcluded = exclude.daily || exclude.weekly;
     const rows = workers.map(w=>({ w, r: scoreWorker(w.id, { targets, fails, stats, cutoffDate, archive, issues, modes: modesOf(workers), exclude }) }))
                         .filter(x=>x.r)
                         .sort((a,b)=> (b.r.exact != null ? b.r.exact : b.r.score)
@@ -14410,7 +14437,7 @@
       <div class="card" style="padding:10px 14px;margin-bottom:12px;">
         <div style="font-size:12px;font-weight:600;margin-bottom:6px;">Leave out work that is still open</div>
         <div style="display:flex;flex-wrap:wrap;gap:6px 18px;">
-          ${[['daily',"Today's daily tasks"],['weekly',"This week's weekly tasks"],['challenger','Challenger tasks on hand']].map(([k,label]) =>
+          ${[['daily',"Today's daily tasks"],['weekly',"This week's weekly tasks"]].map(([k,label]) =>
             `<label style="display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;">
               <input type="checkbox" class="sc-ex" value="${k}" ${exclude[k] ? 'checked' : ''}
                 style="width:15px;height:15px;accent-color:var(--ink);margin:0;">${label}</label>`).join('')}
@@ -14448,7 +14475,6 @@
               <div style="margin-top:8px;">
                 ${bar('Reliability', x.r.parts.reliability)}
                 ${bar('Quality', x.r.parts.quality)}
-                ${bar('Challenger', x.r.parts.challenger)}
               </div>
               ${c.afterHours ? `<div style="display:flex;align-items:center;gap:6px;margin-top:9px;
                   padding:5px 9px;background:#FFF3DD;border-radius:7px;width:fit-content;">
