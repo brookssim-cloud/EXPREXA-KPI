@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-04a';
+  const APP_BUILD = '2026-12-04c';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -3958,6 +3958,159 @@
     const k = await getExtraKing();
     const now = document.getElementById(elId);
     if(now) now.innerHTML = extraKingHtml(k, meId);
+  }
+
+  // ---- Honours: Perfect Streak, Problem Solver of the Month, Best Team ----
+  // Perfect Streak: work days in a row, back from yesterday, on which the
+  // person had daily work approved and no daily task failed. A day with no
+  // daily work at all (a day off) neither adds nor breaks it. Counted within
+  // the current season. Read from the task records (a few documents), not
+  // the submissions, and saved once a day; a change in the fail list makes
+  // it work itself out again.
+  const K_STREAK = 'perf-streak';
+  const STREAK_MIN = 3;
+  async function getStreakTop(){
+    try{
+      const fails = await getFails();
+      const sig = fails.length + ':' + (fails.length ? fails[fails.length - 1].id : '');
+      const today = workDayOf(new Date());
+      const d = await db.collection('appdata').doc(K_STREAK).get();
+      const v = d.exists ? d.data().value : null;
+      if(v && v.v === 2 && v.date === today && v.sig === sig) return v;
+      let since = addDaysMY(today, -90);
+      try{
+        const sd = await db.collection('appdata').doc(K_SEASON_CURRENT).get();
+        const sv = sd.exists ? sd.data().value : null;
+        const start = (sv && sv.since) || seasonInfo(seasonOfDate(todayStr())).start;
+        if(start && start > since) since = start;
+      }catch(e){}
+      const months = (await getDoneMonths()).filter(m => m >= since.slice(0, 7));
+      const parts = await Promise.all([getList(K_TARGETS)].concat(months.map(m => getList(doneDocFor(m)))));
+      const workers = await getWorkers();
+      const active = new Map(workers.filter(w => !w.disabled).map(w => [w.id, w]));
+      const worked = {}, failed = {};
+      parts.forEach(list => list.forEach(t => {
+        if(!t || !t.isDaily || t.status !== 'achieved' || !t.createdAt || t.createdAt < since) return;
+        (worked[t.workerId] || (worked[t.workerId] = new Set())).add(t.createdAt);
+      }));
+      fails.forEach(f => {
+        if(f.type !== 'daily' || !f.taskDate) return;
+        (failed[f.workerId] || (failed[f.workerId] = new Set())).add(f.taskDate);
+      });
+      const last = addDaysMY(today, -1);
+      const rows = [];
+      active.forEach((w, id) => {
+        const ws = worked[id]; if(!ws) return;
+        const fs = failed[id] || new Set();
+        let n = 0;
+        for(let day = last; day >= since; day = addDaysMY(day, -1)){
+          if(fs.has(day)) break;
+          if(ws.has(day)) n++;
+        }
+        if(n >= STREAK_MIN) rows.push({ workerId: id, name: w.name || '', days: n });
+      });
+      const best = rows.reduce((m, r) => Math.max(m, r.days), 0);
+      const top = rows.filter(r => r.days === best).sort((a, b) => a.name.localeCompare(b.name));
+      const all = {}; rows.forEach(r => { all[r.workerId] = r.days; });
+      const out = { v: 2, date: today, sig, since, top, all, builtAt: new Date().toISOString() };
+      try{ await saveDoc(K_STREAK, out); }catch(e){}
+      return out;
+    }catch(e){ console.error('Perfect streak:', e); return null; }
+  }
+  // Problem Solver of the Month: most approved problem-solver logs this
+  // calendar month. The live ledger holds exactly the current month.
+  async function getProblemTop(){
+    try{
+      const [ledger, workers] = await Promise.all([getList(K_LEDGER), getWorkers()]);
+      const active = new Map(workers.filter(w => !w.disabled).map(w => [w.id, w]));
+      const by = {};
+      ledger.forEach(l => {
+        if(!l || l.type !== 'earned' || l.kind !== 'problem' || !active.has(l.workerId)) return;
+        const o = by[l.workerId] || (by[l.workerId] = { n: 0, pts: 0 });
+        o.n++; o.pts += Number(l.points) || 0;
+      });
+      const best = Object.values(by).reduce((m, o) => Math.max(m, o.n), 0);
+      const top = best > 0 ? Object.keys(by).filter(id => by[id].n === best)
+        .map(id => ({ workerId: id, name: active.get(id).name || '', count: by[id].n, points: by[id].pts }))
+        .sort((a, b) => a.name.localeCompare(b.name)) : [];
+      return { month: monthNow(), top };
+    }catch(e){ console.error('Problem solver of the month:', e); return null; }
+  }
+  // Best Team: each head's team ranked by the average published season
+  // score of its members (the head not included). A team needs at least two
+  // scored members to be ranked.
+  async function getTeamRanks(){
+    try{
+      const [ranks, workers] = await Promise.all([getScoreRanks(), getWorkers()]);
+      const by = (ranks && ranks.byWorker) || {};
+      const live = workers.filter(w => !w.disabled);
+      const teams = live.filter(w => w.isHead).map(h => {
+        const members = live.filter(w => w.reportsTo === h.id);
+        const scored = members.map(w => by[w.id] && by[w.id].score).filter(x => typeof x === 'number' && isFinite(x));
+        return { headId: h.id, head: h.name || '', memberIds: members.map(w => w.id), size: members.length, scored: scored.length,
+          avg: scored.length ? Math.round(scored.reduce((a, b) => a + b, 0) / scored.length * 10) / 10 : null };
+      }).filter(t => t.scored >= 2).sort((a, b) => b.avg - a.avg || a.head.localeCompare(b.head));
+      teams.forEach((t, i) => { t.place = i && t.avg === teams[i-1].avg ? teams[i-1].place : i + 1; });
+      return teams;
+    }catch(e){ console.error('Best team:', e); return []; }
+  }
+  // The flame beside a name on the leaderboard: perfect streak of 3+ days.
+  function streakChip(streak, id){
+    const n = streak && streak.all ? streak.all[id] : 0;
+    return n ? ` <span title="Perfect streak: ${n} days in a row, no daily task missed" style="display:inline-block;padding:0 6px;border-radius:999px;background:#FFE1D6;color:#B4441A;font-size:11px;font-weight:700;white-space:nowrap;">🔥${n}</span>` : '';
+  }
+  function streakLegend(streak){
+    return streak && streak.all && Object.keys(streak.all).length
+      ? `<div style="font-size:11px;color:var(--muted);margin:8px 2px 0;">🔥 = perfect streak: days in a row with daily tasks approved and none missed · hari berturut-turut tanpa tugasan harian gagal</div>` : '';
+  }
+  function honourCard(o){
+    return `<div style="margin-top:10px;padding:11px 14px;border-radius:12px;display:flex;align-items:center;gap:12px;
+        background:linear-gradient(135deg,${o.bg[0]},${o.bg[1]});border:1.5px solid ${o.border};">
+      <div style="font-size:30px;line-height:1;">${o.icon}</div>
+      <div style="flex:1;min-width:0;">
+        <div style="font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:${o.ink};">${o.title}</div>
+        <div style="font-size:10.5px;color:${o.ink};">${o.sub}</div>
+        ${o.names.map(n => `<div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:16px;color:var(--ink);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+          ${escapeHtml(n.name)}${n.mine ? ` <span style="font-size:11px;color:${o.ink};">(${n.mineLabel || 'you · anda'})</span>` : ''}</div>`).join('')}
+        ${o.cheer ? `<div style="font-size:12px;font-weight:600;color:${o.ink};margin-top:3px;">${o.cheer}</div>` : ''}
+        ${o.foot ? `<div style="font-size:11px;color:${o.ink};margin-top:5px;opacity:.85;">${o.foot}</div>` : ''}
+      </div>
+      <div style="text-align:right;">
+        <div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:19px;color:${o.ink};">${o.big}</div>
+        <div style="font-size:10.5px;color:${o.ink};">${o.small}</div>
+      </div>
+    </div>`;
+  }
+  function honoursHtml(st, ps, teams, meId){
+    let html = '';
+    if(ps && ps.top && ps.top.length){
+      const mine = meId && ps.top.some(x => x.workerId === meId);
+      const mName = new Date(ps.month + '-15T12:00:00Z').toLocaleDateString('en-GB', { month:'long', timeZone:'UTC' });
+      html += honourCard({ icon:'🛠️', bg:['#ECFDF5','#D1FAE5'], border:'#34D399', ink:'#047857',
+        title:'Problem Solver of the Month · ' + mName, sub:'Penyelesai masalah bulan ini',
+        names: ps.top.map(x => ({ name: x.name, mine: meId && x.workerId === meId })),
+        cheer: mine ? "That's you! 🛠️ Itu anda!" : '',
+        big: ps.top[0].count, small: 'solved · ' + ps.top[0].points + ' pts' });
+    }
+    if(teams && teams.length){
+      const win = teams.filter(t => t.place === 1);
+      const inTeam = t => meId && (t.headId === meId || t.memberIds.indexOf(meId) > -1);
+      const mine = win.some(inTeam);
+      const rest = teams.filter(t => t.place > 1).slice(0, 4);
+      html += honourCard({ icon:'🏅', bg:['#EFF6FF','#DBEAFE'], border:'#60A5FA', ink:'#1D4ED8',
+        title:'Best Team · this season', sub:'Pasukan terbaik musim ini · average score',
+        names: win.map(t => ({ name: "Team " + t.head, mine: inTeam(t), mineLabel: 'your team · pasukan anda' })),
+        cheer: mine ? 'Your team is on top! 🏅 · Pasukan anda di tempat pertama!' : '',
+        foot: rest.length ? rest.map(t => '#' + t.place + ' Team ' + escapeHtml(t.head) + ' ' + t.avg.toFixed(1)).join(' &middot; ') : '',
+        big: win[0].avg.toFixed(1), small: 'avg · ' + win[0].scored + ' member' + (win[0].scored === 1 ? '' : 's') });
+    }
+    return html;
+  }
+  async function fillHonours(elId, meId){
+    if(!document.getElementById(elId)) return;
+    const [ps, teams] = await Promise.all([getProblemTop(), getTeamRanks()]);
+    const el = document.getElementById(elId);
+    if(el) el.innerHTML = honoursHtml(null, ps, teams, meId);
   }
 
   async function fillDayTop(elId, meId){
@@ -7459,6 +7612,7 @@
       </div>
       <div id="wp-daytop" style="margin-top:14px;"></div>
       <div id="wp-xking"></div>
+      <div id="wp-honours"></div>
 
       ${(myTeam.length > 0 || extraIds.length > 0) ? `
       <div class="card" style="margin-top:14px;margin-bottom:0;border:1.5px solid var(--amber);background:#FFFAF0;">
@@ -8031,6 +8185,7 @@
     wireBuildTag();
     fillDayTop('wp-daytop', worker.id);
     fillExtraKing('wp-xking', worker.id);
+    fillHonours('wp-honours', worker.id);
     // If nobody has refreshed the scores yet this morning, this phone does it
     // in the background; the new score shows on the next open.
     setTimeout(() => refreshScoresIfDue(null), 4000);
@@ -8426,7 +8581,7 @@
     if(period !== 'extra') period = 'lifetime';
     period = period || 'lifetime';
     body.innerHTML = `<div class="empty">Loading leaderboard…</div>`;
-    const [workers, totals, targets, badges, archive] = await Promise.all([getWorkers(), getTotalsEnsured(), getTargetsForDisplay(), getBadges(), getTargetArchive()]);
+    const [workers, totals, targets, badges, archive, streak] = await Promise.all([getWorkers(), getTotalsEnsured(), getTargetsForDisplay(), getBadges(), getTargetArchive(), getStreakTop()]);
     // Fall back to the raw ledger only if the totals cache is unavailable.
     const ledger = totals ? null : await getLedger();
     // Default to whichever group the viewer belongs to, so a head lands on
@@ -8505,7 +8660,7 @@
         <div class="rank-row" style="${isMe ? 'border-color:var(--amber);background:#FFFAF0;' : ''}">
           <div class="rank-medal ${medalClass}">${medalContent}</div>
           <div class="rank-info">
-            <div class="rank-name">${rowAvatar.emoji} ${escapeHtml(w.name)}${isMe ? ' <span style="color:var(--amber-dark);font-size:11px;">(you)</span>' : ''} <span style="color:var(--muted);font-size:10.5px;font-weight:400;">Lv.${rowAvatar.level}</span></div>
+            <div class="rank-name">${rowAvatar.emoji} ${escapeHtml(w.name)}${isMe ? ' <span style="color:var(--amber-dark);font-size:11px;">(you)</span>' : ''}${streakChip(streak, w.id)} <span style="color:var(--muted);font-size:10.5px;font-weight:400;">Lv.${rowAvatar.level}</span></div>
             <div class="rank-role">${escapeHtml(w.role||'')}</div>
             ${topBadge ? `<div class="rank-badges"><span class="em" title="${escapeHtml(topBadge.label)}">${topBadge.emoji}</span></div>` : ''}
           </div>
@@ -8513,7 +8668,7 @@
             ? `<div class="rank-points"><div class="n">${w.extraPts}</div><div class="l">pts &middot; ${w.extraN} claim${w.extraN===1?'':'s'}</div></div>`
             : `<div class="rank-points"><div class="n">${w.earnedPeriod}</div><div class="l">pts</div></div>`}
         </div>`;
-    }).join('');
+    }).join('') + streakLegend(streak);
   }
   async function renderAdmin(){
     const settings = await getSettings();
@@ -8638,6 +8793,7 @@
           font-size:12px;font-weight:600;"></div>
         <div id="admin-daytop" style="margin:10px 0 0;"></div>
         <div id="admin-xking"></div>
+        <div id="admin-honours"></div>
         <div class="content">
           <div class="view" id="view-leaderboard"></div>
           <div class="view" id="view-workers"></div>
@@ -8661,7 +8817,8 @@
     { const fv = document.getElementById('view-' + FIRST_VIEW); if(fv) fv.classList.add('active'); }
     fillDayTop('admin-daytop', null);
     fillExtraKing('admin-xking', null);
-    if(FIRST_VIEW !== 'leaderboard') ['admin-daytop','admin-xking'].forEach(id => { const x = document.getElementById(id); if(x) x.style.display = 'none'; });
+    fillHonours('admin-honours', null);
+    if(FIRST_VIEW !== 'leaderboard') ['admin-daytop','admin-xking','admin-honours'].forEach(id => { const x = document.getElementById(id); if(x) x.style.display = 'none'; });
     healTotalsDaily();
     healFailedButApproved();
     upgradeSubStatsOnce();
@@ -8695,7 +8852,7 @@
         t.classList.add('active');
         document.getElementById('view-'+t.dataset.view).classList.add('active');
         // Yesterday's top earner belongs with the rankings, not above every tab.
-        ['admin-daytop','admin-xking'].forEach(id => { const x = document.getElementById(id);
+        ['admin-daytop','admin-xking','admin-honours'].forEach(id => { const x = document.getElementById(id);
           if(x) x.style.display = t.dataset.view === 'leaderboard' ? '' : 'none'; });
         renderView(t.dataset.view);
       };
@@ -10076,7 +10233,7 @@
     group = group || 'workers';
     const el = document.getElementById('view-leaderboard');
     el.innerHTML = `<div class="empty">Loading…</div>`;
-    const [allWorkers, totals, targets, badges, archive] = await Promise.all([getWorkers(), getTotalsEnsured(), getTargets(), getBadges(), getTargetArchive()]);
+    const [allWorkers, totals, targets, badges, archive, streak] = await Promise.all([getWorkers(), getTotalsEnsured(), getTargets(), getBadges(), getTargetArchive(), getStreakTop()]);
     const ledger = totals ? null : await getLedger();
     if(allWorkers.length===0){
       el.innerHTML = `<div class="card"><div class="empty">No workers added yet.<br>Go to the Workers tab to add your team.</div></div>`;
@@ -10190,7 +10347,7 @@
         <div class="rank-row">
           <div class="rank-medal ${medalClass}">${medalContent}</div>
           <div class="rank-info">
-            <div class="rank-name">${rowAvatar.emoji} ${escapeHtml(w.name)} <span style="color:var(--muted);font-size:10.5px;font-weight:400;">Lv.${rowAvatar.level}</span></div>
+            <div class="rank-name">${rowAvatar.emoji} ${escapeHtml(w.name)}${streakChip(streak, w.id)} <span style="color:var(--muted);font-size:10.5px;font-weight:400;">Lv.${rowAvatar.level}</span></div>
             <div class="rank-role">${escapeHtml(w.role||'')}</div>
             ${topBadge ? `<div class="rank-badges"><span class="em" title="${escapeHtml(topBadge.label)}">${topBadge.emoji}</span></div>` : ''}
           </div>
@@ -10198,7 +10355,7 @@
             ? `<div class="rank-points"><div class="n">${w.extraPts}</div><div class="l">pts &middot; ${w.extraN} claim${w.extraN===1?'':'s'}</div></div>`
             : `<div class="rank-points"><div class="n">${w.earnedPeriod}</div><div class="l">pts &middot; ${w.balance} bal.</div></div>`}
         </div>`;
-    }).join('');
+    }).join('') + streakLegend(streak);
   }
 
   // ---- Workers ----
