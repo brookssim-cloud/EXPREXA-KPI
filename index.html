@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-02q';
+  const APP_BUILD = '2026-12-03a';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -6544,6 +6544,62 @@
   // The worker's own record of help given outside office hours. They log it,
   // their head approves it, the points go to rewards. Nothing here feeds the
   // performance score — see the note on AH_OFFICE_START.
+  // ---- Quality card (worker home) ----
+  // Everything this season that pulled the worker's Quality score down, so
+  // nobody has to guess why it moved: work sent back (rejected), and quality
+  // issues the admin logged on approved work that turned out wrong.
+  // Problem solver and extra work are left out — they never touch the score.
+  async function fillQualityCard(host, worker, targets){
+    if(!host) return;
+    try{
+      const [snap, issues] = await Promise.all([
+        db.collection(SUBS_COLLECTION).where('workerId','==',worker.id).where('status','==','rejected').limit(60).get(),
+        getQualityIssues()]);
+      const tById = new Map((targets || []).map(t => [t.id, t]));
+      const rejected = snap.docs.map(d => d.data())
+        .filter(x => !String(x.id || '').startsWith('ah_') && !(tById.get(x.targetId) || {}).isAfterHours)
+        .map(x => ({ kind:'rej', at: x.reviewedAt || x.submittedAt || '',
+          title: x.taskTitle || (tById.get(x.targetId) || {}).title || (Array.isArray(x.targetIds) ? 'Do list day' : 'Task'),
+          why: x.reviewRemark || x.remark || '', by: x.reviewedBy || '' }));
+      const logged = (issues || []).filter(q => q.workerId === worker.id)
+        .map(q => ({ kind:'qi', at: q.loggedAt || q.foundOn || '', title: q.title, taskDate: q.taskDate, foundOn: q.foundOn, why: q.note || '' }));
+      const all = rejected.concat(logged).sort((a,b) => String(b.at).localeCompare(String(a.at)));
+      const day = iso => iso ? new Date(iso).toLocaleDateString('en-GB', { day:'numeric', month:'short', timeZone:'Asia/Kuala_Lumpur' }) : '';
+      if(!all.length){
+        host.innerHTML = `<div style="text-align:center;padding:4px 0;">
+          <div style="font-size:22px;">✅</div>
+          <div style="font-weight:600;font-size:13.5px;margin-top:4px;">Nothing has lowered your quality this season</div>
+          <div class="help" style="margin:2px 0 0;">Tiada apa yang menurunkan kualiti anda musim ini. Keep it up · Teruskan!</div></div>`;
+        return;
+      }
+      host.innerHTML = `
+        <div style="display:flex;gap:10px;margin-bottom:8px;">
+          <div style="flex:1;text-align:center;background:#fef2f2;border-radius:10px;padding:8px 4px;">
+            <div style="font-weight:700;font-size:20px;color:var(--red);">${rejected.length}</div>
+            <div style="font-size:11px;color:var(--muted);">Sent back · Ditolak</div></div>
+          <div style="flex:1;text-align:center;background:#fffbeb;border-radius:10px;padding:8px 4px;">
+            <div style="font-weight:700;font-size:20px;color:var(--amber-dark);">${logged.length}</div>
+            <div style="font-size:11px;color:var(--muted);">Quality issues · Isu kualiti</div></div>
+        </div>
+        <div class="help" style="margin:0 0 4px;">Each one lowers your Quality score (30% of your score). <span style="color:#0f766e;">Setiap satu menurunkan skor Kualiti anda.</span></div>
+        ${all.slice(0, 20).map(x => `
+          <div style="padding:8px 0;border-top:1px solid var(--line);">
+            <div style="display:flex;justify-content:space-between;gap:8px;align-items:baseline;">
+              <div style="font-size:13px;font-weight:600;">${x.kind === 'rej' ? '❌' : '⚠️'} ${escapeHtml(x.title || '')}</div>
+              <div style="font-size:11px;color:var(--muted);white-space:nowrap;">${escapeHtml(day(x.at))}</div>
+            </div>
+            <div style="font-size:11px;color:${x.kind === 'rej' ? 'var(--red)' : 'var(--amber-dark)'};margin-top:1px;">${x.kind === 'rej'
+              ? 'Sent back · Ditolak' + (x.by ? ' by ' + escapeHtml(x.by) : '')
+              : 'Quality issue · Isu kualiti' + (x.taskDate ? ' · task date ' + escapeHtml(x.taskDate) : '')}</div>
+            ${x.why ? `<div style="font-size:12px;margin-top:3px;">💬 ${escapeHtml(x.why)}</div>` : ''}
+          </div>`).join('')}
+        ${all.length > 20 ? `<div class="help" style="margin:6px 0 0;">Showing the latest 20 of ${all.length}.</div>` : ''}`;
+    }catch(e){
+      host.innerHTML = '<div class="help" style="margin:0;">Could not load right now — open the app again later.</div>';
+      console.error('Quality card:', e);
+    }
+  }
+
   // ---- Replying to a remark ----
   // The box under an approved task (or Problem solver entry) whose remark
   // asks for a written reply, and the old one-tap "Got it" for the ones that
@@ -7263,6 +7319,7 @@
           <div style="height:100%;width:${avatar.pct}%;background:var(--amber);"></div>
         </div>
         <div style="font-size:11px;color:var(--muted);margin-top:6px;">${avatar.pointsIntoLevel} / ${avatar.pointsForNextLevel} pts to Level ${avatar.level+1}</div>
+        ${myBadges.length ? `<div class="badge-row" style="justify-content:center;margin-top:12px;">${myBadges.map(b=>`<span class="badge-chip" title="${escapeHtml(b.desc || '')}"><span class="em">${b.emoji}</span> ${escapeHtml(b.label)}</span>`).join('')}</div>` : ''}
       </div>
       <div class="points-hero">
         <div class="n">${bal}</div>
@@ -7333,15 +7390,8 @@
           </div>
         </div>`;
       })()}
-      <div class="eyebrow">My badges</div>
-      <div class="card" style="margin-bottom:16px;">
-        ${myBadges.length ? `<div class="badge-row">${myBadges.map(b=>`<span class="badge-chip" title="${b.desc}"><span class="em">${b.emoji}</span> ${escapeHtml(b.label)}</span>`).join('')}</div>` : `<div class="help" style="margin-bottom:0;">Complete your first target to start earning badges.</div>`}
-        ${nextUp.length ? `
-          <div class="eyebrow" style="margin-top:14px;margin-bottom:0;">Next up</div>
-          ${nextUp.map(badgeProgressRow).join('')}
-        ` : ''}
-        <button class="btn btn-ghost btn-sm" id="wp-view-all-badges" style="margin-top:12px;">View all badges &amp; requirements</button>
-      </div>
+      <div class="eyebrow">Quality &middot; Kualiti</div>
+      <div class="card" id="wp-quality" style="margin-bottom:16px;"><div class="help" style="margin:0;">Loading…</div></div>
       ${catalog.length>0 ? `
       <div class="eyebrow">Rewards you can aim for</div>
       <div class="card" style="margin-bottom:16px;">
@@ -7849,7 +7899,7 @@
         }catch(e){ console.error('Could not count team remarks:', e); }
       })();
     }
-    document.getElementById('wp-view-all-badges').onclick = ()=> renderAllBadges(body, worker);
+    fillQualityCard(document.getElementById('wp-quality'), worker, targets);
     const hellBtn = document.getElementById('wp-hell-open');
     if(hellBtn) hellBtn.onclick = ()=> renderHellWorker(body, worker);
   }
