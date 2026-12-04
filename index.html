@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-04i';
+  const APP_BUILD = '2026-12-04j';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -3938,13 +3938,13 @@
     const mine = meId && k.king.some(x => x.workerId === meId);
     return `<div style="margin-top:10px;padding:11px 14px;border-radius:12px;display:flex;align-items:center;gap:12px;
         background:linear-gradient(135deg,#EEF2FF,#E0E7FF);border:1.5px solid #818CF8;">
-      <div style="font-size:30px;line-height:1;">👑</div>
+      <div style="font-size:30px;line-height:1;">💪</div>
       <div style="flex:1;min-width:0;">
         <div style="font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#4338CA;">King of Extra Work · this season</div>
         <div style="font-size:10.5px;color:#4338CA;">Raja kerja tambahan musim ini</div>
         ${k.king.map(x => `<div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:16px;color:var(--ink);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
           ${escapeHtml(x.name)}${meId && x.workerId === meId ? ' <span style="font-size:11px;color:#4338CA;">(you · anda)</span>' : ''}</div>`).join('')}
-        ${mine ? `<div style="font-size:12px;font-weight:600;color:#4338CA;margin-top:3px;">That's you! 👑 Itu anda!</div>` : ''}
+        ${mine ? `<div style="font-size:12px;font-weight:600;color:#4338CA;margin-top:3px;">That's you! 💪 Itu anda!</div>` : ''}
       </div>
       <div style="text-align:right;">
         <div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:19px;color:#4338CA;">${k.king[0].points}</div>
