@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-04g';
+  const APP_BUILD = '2026-12-04h';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -10726,7 +10726,7 @@
                 <button class="btn btn-ghost btn-sm" data-role-remove="${escapeHtml(r)}" style="padding:4px 9px;">Remove</button>
               </div>` : ''}
           </div>
-          <div id="role-edit-form-${escapeHtml(r).replace(/[^a-zA-Z0-9]/g,'_')}"></div>
+          <div id="role-edit-form-${r.replace(/[^a-zA-Z0-9]/g,'_')}"></div>
         </div>`;
     }).join('');
 
