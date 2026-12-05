@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-04j';
+  const APP_BUILD = '2026-12-05a';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -3971,12 +3971,15 @@
   const STREAK_MIN = 3;
   async function getStreakTop(){
     try{
-      const fails = await getFails();
-      const sig = fails.length + ':' + (fails.length ? fails[fails.length - 1].id : '');
+      const [fails, live] = await Promise.all([getFails(), getList(K_TARGETS)]);
+      // Any new fail, or any daily task approved since, means work it out
+      // again, so an approval shows on the flame straight away.
+      const approved = live.filter(t => t && t.isDaily && t.status === 'achieved').map(t => t.id).sort();
+      const sig = fails.length + ':' + (fails.length ? fails[fails.length - 1].id : '') + ':' + approved.length + ':' + (approved.length ? approved[approved.length - 1] : '');
       const today = workDayOf(new Date());
       const d = await db.collection('appdata').doc(K_STREAK).get();
       const v = d.exists ? d.data().value : null;
-      if(v && v.v === 3 && v.date === today && v.sig === sig) return v;
+      if(v && v.v === 4 && v.date === today && v.sig === sig) return v;
       let since = addDaysMY(today, -90);
       try{
         const sd = await db.collection('appdata').doc(K_SEASON_CURRENT).get();
@@ -4012,7 +4015,7 @@
       const best = rows.reduce((m, r) => Math.max(m, r.days), 0);
       const top = best < STREAK_MIN ? [] : rows.filter(r => r.days === best).sort((a, b) => a.name.localeCompare(b.name));
       const all = {}; rows.forEach(r => { all[r.workerId] = r.days; });
-      const out = { v: 3, date: today, sig, since, top, all, builtAt: new Date().toISOString() };
+      const out = { v: 4, date: today, sig, since, top, all, builtAt: new Date().toISOString() };
       try{ await saveDoc(K_STREAK, out); }catch(e){}
       return out;
     }catch(e){ console.error('Perfect streak:', e); return null; }
