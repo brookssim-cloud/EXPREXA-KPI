@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-05b';
+  const APP_BUILD = '2026-12-05c';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -4146,6 +4146,16 @@
   }
   function honoursHtml(st, ps, teams, meId, mi){
     let html = '';
+    if(st && st.top && st.top.length){
+      const mine = meId && st.top.some(x => x.workerId === meId);
+      const n = st.top.length, lit = Object.values(st.all || {}).filter(d => d >= STREAK_MIN).length;
+      html += honourCard({ icon:'🔥', bg:['#FFF1EC','#FFE1D6'], border:'#F08A5D', ink:'#B4441A', attr: 'data-streaklist="1"',
+        title:'Top Streak · longest perfect streak', sub:'Rekod api terpanjang · no daily task missed',
+        names: [{ name: n + (n === 1 ? ' person' : ' people') + ' on ' + st.top[0].days + ' days' }],
+        cheer: mine ? "You're one of them! 🔥 · Anda salah seorang!" : '',
+        foot: (lit > n ? lit + ' people have a 🔥 flame right now · ' : '') + '<span style="font-weight:700;text-decoration:underline;">👀 Tap to see who · Lihat siapa</span>',
+        big: '🔥' + st.top[0].days, small: 'days in a row' });
+    }
     if(ps && ps.top && ps.top.length){
       const mine = meId && ps.top.some(x => x.workerId === meId);
       const mName = new Date(ps.month + '-15T12:00:00Z').toLocaleDateString('en-GB', { month:'long', timeZone:'UTC' });
@@ -4176,22 +4186,60 @@
         names: win.map(t => ({ name: "Team " + t.head, mine: inTeam(t), mineLabel: 'your team · pasukan anda' })),
         cheer: mine ? 'Your team is on top! 🏅 · Pasukan anda di tempat pertama!' : '',
         attr: 'data-teamchart="1"',
-        foot: 'Real avg ' + win[0].raw.toFixed(1) + ' · ' + win[0].scored + ' people (head included) · adjusted for team size so small and big teams compete fairly · dilaraskan ikut saiz pasukan<br>'
-          + (rest.length ? rest.map(t => '#' + t.place + ' Team ' + escapeHtml(t.head) + ' ' + t.avg.toFixed(1)).join(' &middot; ') + '<br>' : '')
-          + '<span style="font-weight:700;text-decoration:underline;">👥 Tap to see all teams · Lihat semua pasukan</span>',
+        foot: '<span style="font-weight:700;text-decoration:underline;">👥 Tap to see all teams · Lihat semua pasukan</span>',
         big: win[0].avg.toFixed(1), small: 'team score' });
     }
     return html;
   }
   async function fillHonours(elId, meId){
     if(!document.getElementById(elId)) return;
-    const [ps, teams, mi] = await Promise.all([getProblemTop(), getTeamRanks(), getMostImproved()]);
+    const [ps, teams, mi, st] = await Promise.all([getProblemTop(), getTeamRanks(), getMostImproved(), getStreakTop()]);
     const el = document.getElementById(elId);
     if(el){
-      el.innerHTML = honoursHtml(null, ps, teams, meId, mi);
+      el.innerHTML = honoursHtml(st, ps, teams, meId, mi);
       const card = el.querySelector('[data-teamchart]');
       if(card) card.onclick = () => openTeamChart(meId);
+      const sc = el.querySelector('[data-streaklist]');
+      if(sc) sc.onclick = () => openStreakList(st, meId);
     }
+  }
+
+  // Everyone with a lit flame, longest first, grouped by number of days.
+  async function openStreakList(st, meId){
+    document.getElementById('streak-list-overlay')?.remove();
+    const workers = await getWorkers();
+    const byId = new Map(workers.map(w => [w.id, w]));
+    const groups = {};
+    Object.entries((st && st.all) || {}).forEach(([id, d]) => {
+      const w = byId.get(id); if(d < STREAK_MIN || !w || w.disabled) return;
+      (groups[d] || (groups[d] = [])).push(w);
+    });
+    const days = Object.keys(groups).map(Number).sort((a, b) => b - a);
+    const ov = document.createElement('div');
+    ov.id = 'streak-list-overlay';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:950;background:rgba(15,23,42,.72);overflow:auto;padding:16px;';
+    ov.innerHTML = `<div style="max-width:560px;margin:0 auto;background:var(--paper);border-radius:14px;padding:14px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+        <div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:16px;">🔥 Perfect streaks · Rekod api</div>
+        <button class="btn btn-ghost btn-sm" id="sl-close">Close</button>
+      </div>
+      <div style="font-size:11.5px;color:var(--muted);margin-bottom:8px;">Days in a row with daily tasks approved and none missed · hari berturut-turut tanpa tugasan harian gagal</div>
+      ${days.length ? days.map((d, i) => `
+        <div style="margin-top:10px;border:1.5px solid ${i ? '#F0B49A' : '#F08A5D'};border-radius:12px;overflow:hidden;">
+          <div style="display:flex;justify-content:space-between;align-items:center;padding:8px 12px;background:${i ? '#FFF6F2' : 'linear-gradient(135deg,#FFF1EC,#FFD9C9)'};">
+            <div style="font-weight:700;color:#B4441A;">${i ? '' : '👑 '}🔥 ${d} days</div>
+            <div style="font-size:12px;font-weight:600;color:#B4441A;">${groups[d].length} ${groups[d].length === 1 ? 'person' : 'people'}</div>
+          </div>
+          ${groups[d].sort((a, b) => String(a.name).localeCompare(String(b.name))).map(w => `
+            <div style="padding:7px 12px;border-top:1px solid var(--line);display:flex;justify-content:space-between;gap:8px;font-size:13px;${w.id === meId ? 'background:#FFFBEB;' : ''}">
+              <span style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(w.name || '')}${w.id === meId ? ' <span style="font-size:11px;color:#B4441A;">(you · anda)</span>' : ''}</span>
+              <span style="font-size:11px;color:var(--muted);white-space:nowrap;">${escapeHtml(w.role || '')}</span>
+            </div>`).join('')}
+        </div>`).join('') : '<div class="empty">No flames yet · Belum ada api</div>'}
+    </div>`;
+    document.body.appendChild(ov);
+    ov.onclick = e => { if(e.target === ov) ov.remove(); };
+    ov.querySelector('#sl-close').onclick = () => ov.remove();
   }
 
   // ---- Team chart: every head with their members, as a picture ----
