@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-05c';
+  const APP_BUILD = '2026-12-05e';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -2922,8 +2922,13 @@
         if(seen.has(k)) twins.add(k); else seen.add(k);
       });
     }
+    // A weekly task stays until its week is over, not just two days after
+    // approval: the generator looks for this week's copy in the working
+    // document, and moving it out mid-week handed the worker a second one.
+    const weekOpen = t => t.isWeekly && t.weekOf && addDaysMY(t.weekOf, 6) >= cutoff;
     const movable = working.filter(t => doneMonthOf(t)
       && String(t.createdAt || '') < cutoff && String(t.achievedAt) < cutoff
+      && !weekOpen(t)
       && !twins.has(targetIdentity(t)));
     if(!movable.length) return 0;
     const byMonth = {};
@@ -3316,6 +3321,51 @@
       return drop.size;
     }catch(e){ console.error('Approved-twin fail repair skipped:', e); return 0; }
   }
+  // An extra weekly copy handed out after this week's approved one was
+  // moved to the archive mid-week. The extra copy, and any fail on it, goes.
+  let _weeklyTwinsHealed = false;
+  async function healWeeklyTwins(){
+    if(_weeklyTwinsHealed) return 0;
+    _weeklyTwinsHealed = true;
+    try{
+      const today = todayStr();
+      const since = addDaysMY(mondayOfWeekMY(today), -14);
+      const working = await getList(K_TARGETS);
+      const cand = working.filter(t => t && t.isWeekly && t.weekOf && t.weekOf >= since && t.status !== 'achieved');
+      if(!cand.length) return 0;
+      const have = new Set(await getDoneMonths());
+      const ms = [...new Set([since.slice(0, 7), today.slice(0, 7), addDaysMY(today, -20).slice(0, 7)])].filter(m => have.has(m));
+      const done = new Set();
+      for(const m of ms) (await getList(doneDocFor(m))).forEach(x => {
+        if(x && x.isWeekly && x.status === 'achieved' && x.weekOf) done.add(x.workerId + '::' + (x.templateId || x.title) + '::' + x.weekOf);
+      });
+      working.forEach(x => { if(x && x.isWeekly && x.status === 'achieved' && x.weekOf) done.add(x.workerId + '::' + (x.templateId || x.title) + '::' + x.weekOf); });
+      const extra = cand.filter(t => done.has(t.workerId + '::' + (t.templateId || t.title) + '::' + t.weekOf)).map(t => t.id);
+      if(!extra.length) return 0;
+      await applyTargetDeltas({ removeIds: extra });
+      // Work sent on an extra copy is set aside: it stays in the Log as
+      // history, but a rejection there is not the worker's fault and must
+      // not count against their Quality score or show on their Quality card.
+      let voided = 0;
+      for(const id of extra){
+        const snap = await db.collection(SUBS_COLLECTION).where('targetId', '==', id).get();
+        for(const d of snap.docs){
+          if(d.data().voided) continue;
+          await db.collection(SUBS_COLLECTION).doc(d.id).update({ voided: true, voidedWhy: 'extra weekly copy' });
+          voided++;
+        }
+      }
+      if(voided){
+        await rebuildSubStats();
+        cacheDrop(K_SUB_STATS);
+        recomputeAndPublishScores();
+      }
+      const fails = await getFails();
+      if(fails.some(f => extra.includes(f.targetId))) await setFailsAndCounts(fails.filter(f => !extra.includes(f.targetId)));
+      adminLog('Removed extra weekly task copies (week already approved)', extra.length + ' task(s)', 'review');
+      return extra.length;
+    }catch(e){ console.error('Weekly twin repair skipped:', e); return 0; }
+  }
   async function healFailedButApproved(){
     if(_failedApprovedHealed) return 0;
     _failedApprovedHealed = true;
@@ -3706,7 +3756,7 @@
       const x = d.data();
       // Same rules as the live tallies: Problem solver and challenger work
       // never count towards the score.
-      if(!x || !x.workerId || isAfterHoursSubId(d.id) || x.taskKind === 'sidequest' || x.taskKind === 'afterhours') return;
+      if(!x || !x.workerId || x.voided || isAfterHoursSubId(d.id) || x.taskKind === 'sidequest' || x.taskKind === 'afterhours') return;
       const e = byWorker[x.workerId] = byWorker[x.workerId] ||
         { subs:0, promptSum:0, promptCount:0, reviewed:0, rejected:0 };
       e.subs++;
@@ -5642,13 +5692,27 @@
     // opened the app still gets everyone their tasks.
     const weeklyWindowOpen = !(todayDow === 1 && minutesOfDay < WEEK_OPEN_MINUTES) // not before Mon 7am
       && !(todayDow === 0 && minutesOfDay >= WEEK_EXPIRE_MINUTES);                 // not after Sun 9pm
+    // Weekly tasks this week already approved and moved to the month archive
+    // by an older build. Only read when some weekly task looks missing.
+    let archivedWeekly = null;
+    if(weeklyWindowOpen && weeklyTemplates.some(t => !workingTargets.some(tg => tg.workerId === t.workerId && tg.templateId === t.id && tg.weekOf === thisWeekMonday))){
+      archivedWeekly = new Set();
+      try{
+        const ms = [...new Set([thisWeekMonday.slice(0, 7), today.slice(0, 7)])];
+        const have = new Set(await getDoneMonths());
+        for(const m of ms){ if(!have.has(m)) continue;
+          (await getList(doneDocFor(m))).forEach(x => { if(x && x.isWeekly && x.weekOf === thisWeekMonday) archivedWeekly.add(x.workerId + '::' + x.templateId); });
+        }
+      }catch(e){ console.error('Weekly archive check skipped:', e); }
+    }
     if(weeklyWindowOpen){
       weeklyTemplates.forEach(t=>{
         const w = workers.find(x=>x.id === t.workerId);
         if(!w) return;               // the worker it was assigned to is gone
         if(isClosedToday(w)) return; // closed for them today
         if(dismissedKeys.has(w.id + '::' + t.id)) return;
-        const exists = workingTargets.some(tg=> tg.workerId===w.id && tg.templateId===t.id && tg.weekOf===thisWeekMonday);
+        const exists = workingTargets.some(tg=> tg.workerId===w.id && tg.templateId===t.id && tg.weekOf===thisWeekMonday)
+          || (archivedWeekly && archivedWeekly.has(w.id + '::' + t.id));
         if(!exists){
           const nt = {
             id: uid(), workerId: w.id, title: t.title, points: t.points, period: 'Weekly',
@@ -7121,7 +7185,7 @@
         getQualityIssues()]);
       const tById = new Map((targets || []).map(t => [t.id, t]));
       const rejected = snap.docs.map(d => d.data())
-        .filter(x => !String(x.id || '').startsWith('ah_') && !(tById.get(x.targetId) || {}).isAfterHours)
+        .filter(x => !x.voided && !String(x.id || '').startsWith('ah_') && !(tById.get(x.targetId) || {}).isAfterHours)
         .map(x => ({ kind:'rej', at: x.reviewedAt || x.submittedAt || '',
           title: x.taskTitle || (tById.get(x.targetId) || {}).title || (Array.isArray(x.targetIds) ? 'Do list day' : 'Task'),
           why: x.reviewRemark || x.remark || '', by: x.reviewedBy || '' }));
@@ -9073,6 +9137,7 @@
     if(FIRST_VIEW !== 'leaderboard') ['admin-daytop','admin-xking','admin-honours'].forEach(id => { const x = document.getElementById(id); if(x) x.style.display = 'none'; });
     healTotalsDaily();
     healFailedButApproved();
+    healWeeklyTwins();
     upgradeSubStatsOnce();
     // Signing out is now a tap on your own name rather than a separate
     // word, which is how the forwarding board does it — so it asks first.
@@ -13398,7 +13463,7 @@
           <td class="mono">${todayStrFromDate(dt)}</td>
           <td class="mono">${dt.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}</td>
           <td><span class="badge ${badgeClass[s.status]||''}">${s.status}</span></td>
-          <td>${s.note ? escapeHtml(s.note) : '<span style="color:var(--muted);">—</span>'}${s.reviewRemark ? `<br><span style="font-size:10.5px;color:var(--amber-dark);">💬 ${escapeHtml(s.reviewRemark)}</span>` : ''}${s.remarkReply ? `<br><span style="font-size:10.5px;color:var(--blue,#2563eb);">↩ Reply: ${escapeHtml(s.remarkReply)}</span>` : (s.replyRequired === true && s.remarkUnread === true ? `<br><span style="font-size:10.5px;color:var(--red);">↩ No reply yet</span>` : '')}${s.reviewedBy ? `<br><span style="font-size:10.5px;color:var(--muted);">reviewed by ${escapeHtml(s.reviewedBy)}</span>` : ''}</td>
+          <td>${s.note ? escapeHtml(s.note) : '<span style="color:var(--muted);">—</span>'}${s.reviewRemark ? `<br><span style="font-size:10.5px;color:var(--amber-dark);">💬 ${escapeHtml(s.reviewRemark)}</span>` : ''}${s.remarkReply ? `<br><span style="font-size:10.5px;color:var(--blue,#2563eb);">↩ Reply: ${escapeHtml(s.remarkReply)}</span>` : (s.replyRequired === true && s.remarkUnread === true ? `<br><span style="font-size:10.5px;color:var(--red);">↩ No reply yet</span>` : '')}${s.reviewedBy ? `<br><span style="font-size:10.5px;color:var(--muted);">reviewed by ${escapeHtml(s.reviewedBy)}</span>` : ''}${s.voided ? `<br><span style="font-size:10.5px;color:#7c3aed;font-weight:600;">⊘ Extra copy · not counted in score</span>` : ''}</td>
         </tr>`;
     }).join('');
     fillLazyPhotos(tbody);
