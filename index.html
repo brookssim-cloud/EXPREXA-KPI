@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-06b';
+  const APP_BUILD = '2026-12-06c';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -1454,10 +1454,16 @@
     return !!(target && target.sideQuestId);
   }
   // A task set to "Admin" in Reviewed by goes to the admins, never a head.
-  const ADMIN_REVIEW = 'admin';
+  // 'admin' = any admin; 'adm:<id>' = that admin account's queue.
+  const isAdminReview = v => v === 'admin' || String(v || '').startsWith('adm:');
+  function reviewAdminLabel(v){
+    if(v === 'admin') return 'Admin';
+    const a = (ADMIN_ACCOUNTS || []).find(x => 'adm:' + x.id === v);
+    return a ? 'Admin · ' + a.name : 'Admin';
+  }
   function adminOnlySub(sub, target){
     return isAfterHoursEntry(sub, target) || isChallengerEntry(sub, target)
-      || !!(target && target.reviewerId === ADMIN_REVIEW);
+      || !!(target && isAdminReview(target.reviewerId));
   }
 
   // Who is meant to review one submission.
@@ -1475,7 +1481,7 @@
   // disagree about whose job it is.
   function reviewerIdFor(sub, target, workerById){
     const named = target && target.reviewerId;
-    if(named === ADMIN_REVIEW) return null;
+    if(isAdminReview(named)) return null;
     if(named){
       const h = workerById ? workerById[named] : null;
       if(h && h.isHead) return named;
@@ -11556,7 +11562,8 @@
           <label>Reviewed by</label>
           <select id="rt-reviewer">
             <option value="">Whoever the worker reports to</option>
-            <option value="admin">Admin — skip the head</option>
+            <option value="admin">Admin — any admin (skip the head)</option>
+            ${ADMIN_ACCOUNTS.map(a=>`<option value="adm:${escapeHtml(a.id)}">Admin — ${escapeHtml(a.name)}${a.isOwner?' (owner)':''}</option>`).join('')}
             ${workers.filter(w=>w.isHead).sort((a,b)=>a.name.localeCompare(b.name))
               .map(h=>`<option value="${h.id}">${escapeHtml(h.name)}</option>`).join('')}
           </select>
@@ -11608,7 +11615,8 @@
           <label>Reviewed by</label>
           <select id="wt-reviewer">
             <option value="">Whoever the worker reports to</option>
-            <option value="admin">Admin — skip the head</option>
+            <option value="admin">Admin — any admin (skip the head)</option>
+            ${ADMIN_ACCOUNTS.map(a=>`<option value="adm:${escapeHtml(a.id)}">Admin — ${escapeHtml(a.name)}${a.isOwner?' (owner)':''}</option>`).join('')}
             ${workers.filter(w=>w.isHead).sort((a,b)=>a.name.localeCompare(b.name))
               .map(h=>`<option value="${h.id}">${escapeHtml(h.name)}</option>`).join('')}
           </select>
@@ -12091,7 +12099,7 @@
             <div class="ledger-row" style="border-top:none;padding:0;">
               <div class="ledger-note">${escapeHtml(t.title)} <span style="font-size:10.5px;color:${needsPhoto?'var(--muted)':'var(--amber-dark)'};">${needsPhoto?'📷 Photo required':'✏️ Note only'}</span>${
                 t.reviewerId ? `<span style="font-size:10.5px;color:var(--amber-dark);">&middot; reviewed by ${
-                  t.reviewerId==='admin' ? 'Admin' : escapeHtml((workers.find(w=>w.id===t.reviewerId)||{}).name || 'someone no longer here')}</span>` : ''}</div>
+                  isAdminReview(t.reviewerId) ? escapeHtml(reviewAdminLabel(t.reviewerId)) : escapeHtml((workers.find(w=>w.id===t.reviewerId)||{}).name || 'someone no longer here')}</span>` : ''}</div>
               <div style="display:flex;align-items:center;gap:8px;">
                 <span class="target-pts">${t.points} pts</span>
                 <button class="btn btn-ghost btn-sm" data-wt-edit="${t.id}" style="padding:4px 9px;">Edit</button>
@@ -12139,7 +12147,8 @@
               <label>Reviewed by</label>
               <select id="wt-edit-reviewer-${templateId}">
                 <option value="">Whoever the worker reports to</option>
-                <option value="admin" ${t.reviewerId==='admin'?'selected':''}>Admin — skip the head</option>
+                <option value="admin" ${t.reviewerId==='admin'?'selected':''}>Admin — any admin (skip the head)</option>
+                ${ADMIN_ACCOUNTS.map(a=>`<option value="adm:${escapeHtml(a.id)}" ${t.reviewerId==='adm:'+a.id?'selected':''}>Admin — ${escapeHtml(a.name)}${a.isOwner?' (owner)':''}</option>`).join('')}
                 ${workers.filter(w=>w.isHead).slice().sort((a,b)=>a.name.localeCompare(b.name))
                   .map(h=>`<option value="${h.id}" ${t.reviewerId===h.id?'selected':''}>${
                     escapeHtml(h.name)}</option>`).join('')}
@@ -12216,7 +12225,7 @@
                 ${t.workerId ? `<span style="font-size:10.5px;color:var(--amber-dark);font-weight:700;">&middot; ${
                   escapeHtml(nameById[t.workerId] || 'someone no longer here')} only</span>` : ''}
                 ${t.reviewerId ? `<span style="font-size:10.5px;color:var(--amber-dark);">&middot; reviewed by ${
-                  t.reviewerId==='admin' ? 'Admin' : escapeHtml(nameById[t.reviewerId] || 'someone no longer here')}</span>` : ''}
+                  isAdminReview(t.reviewerId) ? escapeHtml(reviewAdminLabel(t.reviewerId)) : escapeHtml(nameById[t.reviewerId] || 'someone no longer here')}</span>` : ''}
                 ${(() => { const ms = malayFor(t.title, t.titleMs); return ms
                   ? `<div style="font-size:11px;color:var(--muted);margin-top:2px;">${escapeHtml(ms)}${
                       t.titleMs ? '' : ' <span style="color:var(--amber-dark);">&middot; suggested</span>'}</div>`
@@ -12311,7 +12320,8 @@
               <label>Reviewed by</label>
               <select id="rt-edit-reviewer-${templateId}">
                 <option value="">Whoever the worker reports to</option>
-                <option value="admin" ${t.reviewerId==='admin'?'selected':''}>Admin — skip the head</option>
+                <option value="admin" ${t.reviewerId==='admin'?'selected':''}>Admin — any admin (skip the head)</option>
+                ${ADMIN_ACCOUNTS.map(a=>`<option value="adm:${escapeHtml(a.id)}" ${t.reviewerId==='adm:'+a.id?'selected':''}>Admin — ${escapeHtml(a.name)}${a.isOwner?' (owner)':''}</option>`).join('')}
                 ${editWorkers.filter(w=>w.isHead).map(h=>`<option value="${h.id}" ${
                   t.reviewerId===h.id?'selected':''}>${escapeHtml(h.name)}</option>`).join('')}
               </select>
@@ -12672,6 +12682,7 @@
         && !dismissedKeys.has(w.id + '::' + t.id))
       .sort((a,b) => (Number(a.points)||0) - (Number(b.points)||0));
     const approverOf = (w, t) => {
+      if(String(t.reviewerId || '').startsWith('adm:') && adminById.get(t.reviewerId.slice(4))) return { id: t.reviewerId, split: true };
       if(t.reviewerId === 'admin'){ const o = overseerOf(w); return { id: o ? 'adm:' + o : 'admin', split: !!w.reportsTo }; }
       const named = t.reviewerId && byId.get(t.reviewerId);
       if(named && named.isHead) return { id: named.id, split: named.id !== w.reportsTo };
@@ -12984,6 +12995,9 @@
     // on someone who later gets a head.
     const approverOf = s => {
       if(headOf(s)) return null;
+      // A task sent to one admin by name lands in that admin's queue.
+      const rv = (targetMap[s.targetId] || {}).reviewerId;
+      if(rv && String(rv).startsWith('adm:') && ADMIN_ACCOUNTS.some(a => a.id === rv.slice(4))) return rv.slice(4);
       const w = workerMap[s.workerId];
       const id = (w && w.approverAdminId) || '';
       return ADMIN_ACCOUNTS.some(a => a.id === id) ? id : '';
