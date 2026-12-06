@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-05e';
+  const APP_BUILD = '2026-12-06a';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -9138,6 +9138,7 @@
     healTotalsDaily();
     healFailedButApproved();
     healWeeklyTwins();
+    publishBuildIfNewer();
     upgradeSubStatsOnce();
     // Signing out is now a tap on your own name rather than a separate
     // word, which is how the forwarding board does it — so it asks first.
@@ -15838,6 +15839,82 @@
     wirePager(listEl, page, sorted.length, p => drawLedgerList(filterId, workers, p));
   }
 
+
+  // ---- Everyone onto the newest build ----
+  // A phone keeps the app open in the background for days, so a new upload
+  // only reaches someone when the page is reloaded. The admin's browser
+  // records the newest build it is running in Firestore; every other open
+  // copy listens to that one document and, when it is behind, reloads at a
+  // safe moment: as the app comes back to the screen, or after two quiet
+  // minutes with nothing being typed and nothing open on top. A banner
+  // offers it straight away too. Builds compare as text: '2026-12-06a'.
+  const K_APP_VERSION = 'perf-app-version';
+  async function publishBuildIfNewer(){
+    try{
+      const ref = db.collection('appdata').doc(K_APP_VERSION);
+      const d = await ref.get();
+      const cur = d.exists && d.data().value ? String(d.data().value.build || '') : '';
+      if(APP_BUILD > cur) await ref.set({ value: { build: APP_BUILD, at: new Date().toISOString() } });
+    }catch(e){ console.error('Could not record the build:', e); }
+  }
+  (function watchForNewBuild(){
+    let target = null, lastInput = Date.now(), banner = null;
+    const busy = () => {
+      const a = document.activeElement;
+      // A field with the cursor in it only counts once something is typed:
+      // the sign-in box has the cursor on its own and is not work in hand.
+      if(a && (a.tagName === 'INPUT' || a.tagName === 'TEXTAREA') && a.type !== 'file' && String(a.value || '').trim()) return true;
+      if(a && (a.tagName === 'SELECT' || a.isContentEditable)) return true;
+      // Something open on top: a report, a photo, a picture being saved.
+      if(document.querySelector('#team-chart-overlay, #streak-list-overlay, #report-overlay, #lightbox.open')) return true;
+      // Half-done work: a photo picked but not sent, or a note being written.
+      if([...document.querySelectorAll('input[type=file]')].some(f => f.files && f.files.length)) return true;
+      if([...document.querySelectorAll('textarea')].some(t => t.value && t.value.trim() && t.offsetParent !== null)) return true;
+      return false;
+    };
+    const go = () => {
+      if(!target) return;
+      // One try per build within ten minutes: if GitHub Pages is still
+      // serving the old file, reloading again would only loop.
+      try{
+        const k = 'perf_reload_for', prev = JSON.parse(sessionStorage.getItem(k) || 'null');
+        if(prev && prev.b === target && Date.now() - prev.t < 600000) return;
+        sessionStorage.setItem(k, JSON.stringify({ b: target, t: Date.now() }));
+      }catch(e){}
+      if(window.__sw && window.__sw.check) window.__sw.check(); else location.reload();
+    };
+    const showBanner = () => {
+      if(banner || !document.body) return;
+      banner = document.createElement('div');
+      banner.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:14px;z-index:9999;background:#0F172A;color:#fff;padding:10px 12px 10px 16px;border-radius:999px;box-shadow:0 6px 24px rgba(0,0,0,.3);display:flex;align-items:center;gap:10px;font-size:13px;max-width:calc(100% - 24px);';
+      banner.innerHTML = '<span>🔄 New version ready · Versi baharu</span><button style="border:0;border-radius:999px;padding:7px 14px;background:#E8A33D;color:#fff;font-weight:700;cursor:pointer;">Update · Kemas kini</button>';
+      banner.querySelector('button').onclick = () => {
+        try{ sessionStorage.removeItem('perf_reload_for'); }catch(e){}
+        if(window.__sw && window.__sw.check) window.__sw.check(); else location.reload();
+      };
+      document.body.appendChild(banner);
+    };
+    ['keydown', 'pointerdown', 'input', 'touchstart'].forEach(ev => window.addEventListener(ev, () => { lastInput = Date.now(); }, { passive: true }));
+    // Back on screen after a real break, not a quick trip to the camera to
+    // take the photo for a task: that would lose the photo.
+    let hiddenAt = 0;
+    document.addEventListener('visibilitychange', () => {
+      if(document.visibilityState === 'hidden'){ hiddenAt = Date.now(); return; }
+      if(target && hiddenAt && Date.now() - hiddenAt > 180000 && !busy()) go();
+    });
+    setInterval(() => { if(target && Date.now() - lastInput > 120000 && !busy()) go(); }, 30000);
+    try{
+      db.collection('appdata').doc(K_APP_VERSION).onSnapshot(snap => {
+        const v = snap.exists && snap.data().value ? String(snap.data().value.build || '') : '';
+        if(v && v > APP_BUILD){
+          target = v;
+          showBanner();
+          if(document.visibilityState !== 'visible') return; // goes when they come back
+          if(Date.now() - lastInput > 120000 && !busy()) go();
+        }
+      }, () => {});
+    }catch(e){}
+  })();
 })();
 </script>
 </body>
