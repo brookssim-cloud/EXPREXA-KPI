@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-07b';
+  const APP_BUILD = '2026-12-07c';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -7173,6 +7173,87 @@
     };
     q.oninput = () => { clearTimeout(t); t = setTimeout(draw, 300); };
   }
+  // ---- Close a day after the fact, undoing what was done on it ----
+  async function dayCloseGather(workerId, date){
+    const working = await getList(K_TARGETS);
+    const months = new Set(await getDoneMonths());
+    const m1 = date.slice(0, 7), m2 = addDaysMY(date, 3).slice(0, 7);
+    let archived = [];
+    for(const m of new Set([m1, m2])) if(months.has(m)) archived = archived.concat(await getList(doneDocFor(m)));
+    const seen = new Set();
+    const targets = working.concat(archived).filter(t => t && t.workerId === workerId && t.isDaily && t.createdAt === date && !t.isAfterHours
+      && !seen.has(t.id) && seen.add(t.id));
+    const ids = new Set(targets.map(t => t.id));
+    const snap = await db.collection(SUBS_COLLECTION).where('workerId', '==', workerId).get();
+    const subs = snap.docs.map(d => d.data()).filter(x => x && !x.voided && (ids.has(x.targetId)
+      || (x.taskKind === 'daily' && x.submittedAt && dailyDayOfSubmission(x.submittedAt) === date)));
+    const fails = (await getFails()).filter(f => f.workerId === workerId && f.type === 'daily' && f.taskDate === date);
+    return { targets, subs, fails };
+  }
+  async function dayCloseApply(worker, date, g){
+    // 1. Points back for every task approved that day, dated like the award.
+    const subAt = {}; g.subs.forEach(x => { if(x.status === 'approved') subAt[x.targetId] = x.submittedAt; });
+    const back = g.targets.filter(t => t.status === 'achieved' && Number(t.points) > 0).map(t => ({
+      id: 'dayclose-' + t.id, workerId: worker.id, type: 'earned', points: -Number(t.points),
+      note: 'Closed day ' + date + ' — ' + t.title, date: todayStr(), at: subAt[t.id] || (date + 'T12:00:00+08:00') }));
+    if(back.length && (await appendLedger(back)) === false) throw new Error('Could not take the points back — nothing was changed.');
+    // 2. Submissions stay in the Log as history but stop counting.
+    for(const x of g.subs) await db.collection(SUBS_COLLECTION).doc(x.id).update({ voided: true, voidedWhy: 'day closed afterwards' });
+    // 3. The day's tasks and fails go.
+    if(g.targets.length) await applyTargetDeltas({ removeIds: g.targets.map(t => t.id) });
+    if(g.fails.length){ const all = await getFails(); const drop = new Set(g.fails.map(f => f.id)); await setFailsAndCounts(all.filter(f => !drop.has(f.id))); }
+    // 4. The closure itself, so the day reads as closed everywhere.
+    const closures = await getHolidayClosures();
+    if(!closures.some(c => c.date === date && (c.workerIds || []).includes(worker.id)))
+      await setList(K_HOLIDAY_CLOSURES, closures.concat([{ id: uid(), date, roles: [], workerIds: [worker.id], createdAt: new Date().toISOString(), afterTheFact: true }]));
+    if(g.subs.length){ await rebuildSubStats(); cacheDrop(K_SUB_STATS); }
+    saveDoc(K_DAY_TOP, { date: 'stale' });
+    recomputeAndPublishScores();
+    const pts = back.reduce((a, e) => a - e.points, 0);
+    adminLog('Closed a day after the fact', worker.name + ' · ' + date + ' · ' + g.targets.length + ' task(s) · -' + pts + ' pts', 'review');
+    return pts;
+  }
+  function wireDayClose(workers){
+    const q = document.getElementById('dc-q'), dt = document.getElementById('dc-date');
+    const pick = document.getElementById('dc-pick'), box = document.getElementById('dc-box');
+    if(!q || !dt) return;
+    dt.value = addDaysMY(workDayOf(new Date()), -1);
+    let chosen = null;
+    const show = async () => {
+      box.innerHTML = '';
+      if(!chosen || !dt.value) return;
+      box.innerHTML = '<div class="empty">Loading…</div>';
+      const g = await dayCloseGather(chosen.id, dt.value);
+      if(!g.targets.length && !g.subs.length && !g.fails.length){ box.innerHTML = '<div class="empty">No daily tasks for ' + escapeHtml(chosen.name) + ' on ' + dt.value + '.</div>'; return; }
+      const pts = g.targets.filter(t => t.status === 'achieved').reduce((a, t) => a + (Number(t.points) || 0), 0);
+      const label = { achieved: 'Approved', pending: 'Waiting for review', active: 'Not sent', failed: 'Failed' };
+      box.innerHTML = `
+        ${g.targets.map(t => `<div style="display:flex;justify-content:space-between;gap:8px;font-size:12.5px;padding:5px 0;border-top:1px solid var(--line);">
+          <span>${escapeHtml(t.title)}</span><span style="white-space:nowrap;color:var(--muted);">${label[t.status] || t.status}${t.status === 'achieved' ? ' · +' + t.points : ''}</span></div>`).join('')}
+        <div style="font-size:12.5px;margin:8px 0;"><b>${g.targets.length}</b> task${g.targets.length === 1 ? '' : 's'} · <b>${pts}</b> pts to take back${g.fails.length ? ' · ' + g.fails.length + ' fail' + (g.fails.length === 1 ? '' : 's') + ' to clear' : ''}</div>
+        <button class="btn btn-sm" id="dc-go" style="background:var(--red);color:#fff;width:auto;">Close ${escapeHtml(dt.value)} for ${escapeHtml(chosen.name)}</button>
+        <span id="dc-msg" style="font-size:12px;margin-left:8px;"></span>`;
+      document.getElementById('dc-go').onclick = async function(){
+        const m = document.getElementById('dc-msg');
+        if(!confirm('Close ' + dt.value + ' for ' + chosen.name + '? ' + pts + ' pts will be taken back and that day\'s tasks removed.')) return;
+        this.disabled = true; this.textContent = 'Closing…';
+        try{
+          const got = await dayCloseApply(chosen, dt.value, await dayCloseGather(chosen.id, dt.value));
+          m.style.color = 'var(--green)'; m.textContent = 'Done — day closed, ' + got + ' pts taken back.';
+          this.textContent = 'Closed';
+        }catch(e){ this.disabled = false; this.textContent = 'Try again'; m.style.color = 'var(--red)'; m.textContent = e.message; }
+      };
+    };
+    q.oninput = () => {
+      const term = q.value.trim().toLowerCase(); chosen = null; box.innerHTML = '';
+      const hits = term.length < 2 ? [] : workers.filter(w => String(w.name || '').toLowerCase().includes(term)).slice(0, 6);
+      pick.innerHTML = hits.map(w => `<button class="btn btn-ghost btn-sm" data-dc-w="${w.id}" style="width:auto;margin:0 6px 6px 0;">${escapeHtml(w.name)}</button>`).join('');
+      pick.querySelectorAll('[data-dc-w]').forEach(b => b.onclick = () => {
+        chosen = workers.find(w => w.id === b.dataset.dcW); q.value = chosen.name; pick.innerHTML = ''; show();
+      });
+    };
+    dt.onchange = show;
+  }
   async function rejectExtraClaim(id, remark){
     const ref = db.collection(EXTRA_COLLECTION).doc(id);
     await db.runTransaction(async tx => {
@@ -11720,6 +11801,16 @@
         <div id="xw-undo-box"></div>
       </div>
       <div class="card">
+        <div class="eyebrow" style="margin-bottom:6px;">Day should have been a closure?</div>
+        <div class="help">For a day someone should have had off but still got daily tasks — and sent them. This closes that day for them after the fact: the day's daily tasks are removed, points already given for them are taken back, the submissions stop counting in their score, and any fails that day are cleared. Their streak treats it as a day off.</div>
+        <div class="row2">
+          <div class="field" style="margin-bottom:8px;"><label>Worker</label><input type="text" id="dc-q" placeholder="Type a name…"></div>
+          <div class="field" style="margin-bottom:8px;"><label>Date</label><input type="date" id="dc-date"></div>
+        </div>
+        <div id="dc-pick" style="margin-bottom:6px;"></div>
+        <div id="dc-box"></div>
+      </div>
+      <div class="card">
         <div class="eyebrow" style="margin-bottom:6px;">Task failed by mistake?</div>
         <div class="help">If a submission never went through and the deadline passed before anyone noticed, bring the task back. The fail record is cleared and the task reopens with a fresh deadline — a daily until 5am tomorrow morning, a weekly by Sunday, a challenger task for another 24 hours. Points are not touched.</div>
         <button class="btn btn-ghost btn-block" id="r-revive-load">Show failed tasks</button>
@@ -15622,7 +15713,7 @@
   // "Task failed by mistake?" and "Give someone a one-off task". They live
   // on the Targets tab, just above By worker; the markup is drawn there.
   function wireTaskRescue(){
-    getWorkers().then(wireExtraUndo).catch(() => {});
+    getWorkers().then(ws => { wireExtraUndo(ws); wireDayClose(ws); }).catch(() => {});
     document.getElementById('r-oneoff-add').onclick = async function(){
       const msg = document.getElementById('r-oneoff-msg');
       const workerId = document.getElementById('r-oneoff-worker').value;
