@@ -43,18 +43,11 @@ async function main() {
   workers.forEach(w => { nameById[w.id] = w.name || 'Unnamed'; });
   const activeIds = new Set(workers.filter(w => w && !w.disabled).map(w => w.id));
 
-  const [pendingSnap, extraSnap] = await Promise.all([
-    db.collection('perf_submissions_docs').where('status', '==', 'pending').get(),
-    db.collection('perf_extra_work').where('status', '==', 'pending').get().catch(() => null),
-  ]);
-
   const day = my.yesterday;
   const nice = niceDate(day);
   const sections = [
     failSection(val(failsDoc), nameById, day),
     challengerSection(val(questsDoc), nameById, day),
-    pendingSection(pendingSnap.docs.map(d => d.data()),
-      extraSnap ? extraSnap.docs.map(d => d.data()) : [], nameById),
     topSection(val(ledgerPastDoc).concat(val(ledgerDoc)), nameById, activeIds, day),
   ];
   const message = [`*Exprexa Performance — ${nice}*`, '', sections.join('\n\n')].join('\n');
@@ -95,7 +88,7 @@ function challengerSection(quests, nameById, day) {
     })].join('\n');
 }
 
-// ---- 3. Pending reviews, right now ----
+// ---- 3. Pending reviews (no longer sent in the digest; kept for reference) ----
 function pendingSection(subs, extra, nameById) {
   // A Do list day is one submission covering several jobs.
   const items = [];
