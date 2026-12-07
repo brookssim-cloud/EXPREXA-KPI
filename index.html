@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-07g';
+  const APP_BUILD = '2026-12-07i';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -5834,7 +5834,7 @@
               id: uid(), workerId: w.id, title: t.title, titleMs: t.titleMs || '',
               points: t.points, period: 'Daily',
               status: 'active', createdAt: today, templateId: t.id, isDaily: true,
-              requiresPhoto: t.requiresPhoto !== false,
+              requiresPhoto: t.requiresPhoto !== false, requiresPdf: !!t.requiresPdf,
               // Carried onto the task itself, not read from the template at
               // review time: changing who reviews a task from tomorrow should
               // not silently move submissions already waiting in someone's
@@ -5879,7 +5879,7 @@
           const nt = {
             id: uid(), workerId: w.id, title: t.title, points: t.points, period: 'Weekly',
             status: 'active', createdAt: today, weekOf: thisWeekMonday, templateId: t.id, isWeekly: true,
-            requiresPhoto: t.requiresPhoto !== false,
+            requiresPhoto: t.requiresPhoto !== false, requiresPdf: !!t.requiresPdf,
             reviewerId: t.reviewerId || null
           };
           workingTargets.push(nt); dAdd.push(nt);
@@ -8413,7 +8413,7 @@
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
             <div>
               <div style="font-weight:600;font-size:13.5px;">${escapeHtml(sq.title)}</div>
-              <div style="font-size:11px;color:var(--muted);margin-top:2px;">${needsPhoto?'📷 Photo required':'✏️ Note only'}${capLabel}</div>
+              <div style="font-size:11px;color:var(--muted);margin-top:2px;">${sq.requiresPdf ? '📄 PDF required' : (needsPhoto?'📷 Photo required':'✏️ Note only')}${capLabel}</div>
             </div>
             <div class="target-pts">+${sq.points} pts</div>
           </div>
@@ -8455,7 +8455,7 @@
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
             <div>
               <div style="font-weight:600;font-size:13.5px;">${escapeHtml(sq.title)}</div>
-              <div style="font-size:11px;color:var(--muted);margin-top:2px;">${needsPhoto?'📷 Photo required':'✏️ Note only'}${(sq.expiresAtFixed || sq.expiryHours) ? ` &middot; ⏱ ${questDeadlineLabel(sq)}` : ''}${capLabel}</div>
+              <div style="font-size:11px;color:var(--muted);margin-top:2px;">${sq.requiresPdf ? '📄 PDF required' : (needsPhoto?'📷 Photo required':'✏️ Note only')}${(sq.expiresAtFixed || sq.expiryHours) ? ` &middot; ⏱ ${questDeadlineLabel(sq)}` : ''}${capLabel}</div>
             </div>
             <div class="target-pts">+${sq.points} pts</div>
           </div>
@@ -8522,7 +8522,7 @@
               current.push({
                 id: uid(), workerId: worker.id, title: sq.title, points: sq.points,
                 period: 'Challenger Task', status: 'active', createdAt: todayStr(),
-                requiresPhoto: sq.requiresPhoto, sideQuestId: sq.id,
+                requiresPhoto: sq.requiresPhoto, requiresPdf: !!sq.requiresPdf, sideQuestId: sq.id,
                 acceptedAt: acceptedAt.toISOString(), expiresAt
               });
               tx.set(ref, { value: current });
@@ -8697,6 +8697,32 @@
         document.querySelectorAll('[id^="submit-form-"]').forEach(h => {
           if(h !== formHost) h.innerHTML = '';
         });
+
+        // A task set to "PDF required": the file is the proof, no photo.
+        if(t.requiresPdf){
+          formHost.innerHTML = `
+            <div style="font-size:12.5px;font-weight:600;margin:4px 0 2px;">📄 This task needs a PDF file · Tugasan ini perlukan fail PDF</div>
+            ${pdfPickerHtml('t-' + targetId).replace('📄 Or attach a PDF instead · Atau lampirkan PDF', 'Pick the PDF · Pilih fail PDF')}
+            <textarea id="note-${targetId}" placeholder="Optional note" rows="2" style="width:100%;padding:9px 11px;border:1.5px solid var(--line);border-radius:8px;font-family:'Inter',sans-serif;font-size:13.5px;margin:8px 0;"></textarea>
+            <button class="btn btn-primary btn-sm" id="send-${targetId}" disabled>Submit for Review</button>
+            <div id="submsg-${targetId}" style="margin-top:6px;font-size:12px;"></div>`;
+          const subId = uid(); let attempt = 0, pdfFile = null, pdfUp = null;
+          const sendBtn = document.getElementById('send-'+targetId), msgEl = document.getElementById('submsg-'+targetId);
+          wirePdfPicker('t-' + targetId, f => { pdfFile = f; pdfUp = null; sendBtn.disabled = !pdfFile; });
+          sendBtn.onclick = async ()=>{
+            if(!pdfFile) return;
+            if(!pdfUp){
+              sendBtn.disabled = true; msgEl.style.color = 'var(--muted)'; msgEl.textContent = 'Uploading PDF… · Memuat naik PDF…';
+              try{ pdfUp = await uploadPdf(pdfFile, worker.name); }
+              catch(e){ sendBtn.disabled = false; msgEl.style.color = 'var(--red)'; msgEl.textContent = e.message; return; }
+            }
+            attempt++;
+            await runSubmit({ subId, attempt, targetId, worker, file: pdfUp, photo: null,
+              note: document.getElementById('note-'+targetId).value.trim(), sendBtn, msg: msgEl,
+              onDone: ()=> renderWorkerDashboard(body, worker) });
+          };
+          return;
+        }
 
         if(needsPhoto){
           formHost.innerHTML = `
@@ -11948,6 +11974,10 @@
             Requires a proof photo on submission
           </label>
         </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:10px;cursor:pointer;">
+          <input type="checkbox" id="rt-requires-pdf"  style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
+          Requires a PDF file instead (e.g. a report) · PDF wajib
+        </label>
         <button class="btn btn-amber btn-block" id="rt-add">Add Daily Target</button>
         <div id="rt-msg" style="margin-top:8px;font-size:12.5px;"></div>
         <div class="field" style="margin-top:14px;">
@@ -11992,6 +12022,10 @@
         <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:14px;cursor:pointer;">
           <input type="checkbox" id="wt-requires-photo" checked style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
           Requires a proof photo on submission
+        </label>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:10px;cursor:pointer;margin-top:-6px;margin-bottom:14px;">
+          <input type="checkbox" id="wt-requires-pdf"  style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
+          Requires a PDF file instead (e.g. a report) · PDF wajib
         </label>
         <button class="btn btn-amber btn-block" id="wt-add">Add Weekly Target</button>
         <div id="wt-msg" style="margin-top:8px;font-size:12.5px;"></div>
@@ -12075,6 +12109,7 @@
       const titleMs = document.getElementById('rt-title-ms').value.trim();
       const points = parseInt(document.getElementById('rt-points').value, 10);
       const requiresPhoto = document.getElementById('rt-requires-photo').checked;
+      const requiresPdf = document.getElementById('rt-requires-pdf').checked;
       const msg = document.getElementById('rt-msg');
       if(!title || !points || points<=0){ msg.style.color='var(--red)'; msg.textContent='Please fill in a description and valid points.'; return; }
       this.disabled = true; this.textContent = 'Adding…';
@@ -12085,8 +12120,8 @@
       // it. That also means it follows the person if their role changes,
       // which is the point of making it theirs.
       templates.push(byWorker
-        ? {id: uid(), workerId, role, title, titleMs, points, requiresPhoto, reviewerId}
-        : {id: uid(), role, title, titleMs, points, requiresPhoto, reviewerId});
+        ? {id: uid(), workerId, role, title, titleMs, points, requiresPhoto, requiresPdf, reviewerId}
+        : {id: uid(), role, title, titleMs, points, requiresPhoto, requiresPdf, reviewerId});
       const ok = await setList(K_ROLE_TEMPLATES, templates);
       if(ok){
         // Push it out immediately — create today's task instance right now for
@@ -12096,6 +12131,7 @@
         document.getElementById('rt-title').value=''; document.getElementById('rt-points').value='';
         document.getElementById('rt-title-ms').value='';
         document.getElementById('rt-requires-photo').checked = true;
+        document.getElementById('rt-requires-pdf').checked = false;
         document.getElementById('rt-reviewer').value = '';
         msg.style.color='var(--green)'; msg.textContent='Added and pushed to workers now.';
         drawRoleTemplateList(document.getElementById('rt-filter').value);
@@ -12112,18 +12148,20 @@
         const title = document.getElementById('wt-title').value.trim();
         const points = parseInt(document.getElementById('wt-points').value, 10);
         const requiresPhoto = document.getElementById('wt-requires-photo').checked;
+        const requiresPdf = document.getElementById('wt-requires-pdf').checked;
         const msg = document.getElementById('wt-msg');
         if(!headId){ msg.style.color='var(--red)'; msg.textContent='Please pick a head.'; return; }
         if(!title || !points || points<=0){ msg.style.color='var(--red)'; msg.textContent='Please fill in a description and valid points.'; return; }
         this.disabled = true; this.textContent = 'Adding…';
         const templates = await getWeeklyTemplates();
         const reviewerId = document.getElementById('wt-reviewer').value || null;
-        templates.push({id: uid(), workerId: headId, title, points, requiresPhoto, reviewerId});
+        templates.push({id: uid(), workerId: headId, title, points, requiresPhoto, requiresPdf, reviewerId});
         const ok = await setList(K_WEEKLY_TEMPLATES, templates);
         this.disabled = false; this.textContent = 'Add Weekly Target';
         if(ok){
           document.getElementById('wt-title').value=''; document.getElementById('wt-points').value='';
           document.getElementById('wt-requires-photo').checked = true;
+          document.getElementById('wt-requires-pdf').checked = false;
           document.getElementById('wt-reviewer').value = '';
           msg.style.color='var(--green)'; msg.textContent='Added — applies from this Monday onward.';
           drawWeeklyTemplateList(document.getElementById('wt-filter').value, workers);
@@ -12478,7 +12516,7 @@
           return `
           <div style="padding:9px 0;border-top:1px solid var(--line);">
             <div class="ledger-row" style="border-top:none;padding:0;">
-              <div class="ledger-note">${escapeHtml(t.title)} <span style="font-size:10.5px;color:${needsPhoto?'var(--muted)':'var(--amber-dark)'};">${needsPhoto?'📷 Photo required':'✏️ Note only'}</span>${
+              <div class="ledger-note">${escapeHtml(t.title)} <span style="font-size:10.5px;color:${needsPhoto?'var(--muted)':'var(--amber-dark)'};">${t.requiresPdf ? '📄 PDF required' : (needsPhoto?'📷 Photo required':'✏️ Note only')}</span>${
                 t.reviewerId ? `<span style="font-size:10.5px;color:var(--amber-dark);">&middot; reviewed by ${
                   isAdminReview(t.reviewerId) ? escapeHtml(reviewAdminLabel(t.reviewerId)) : escapeHtml((workers.find(w=>w.id===t.reviewerId)||{}).name || 'someone no longer here')}</span>` : ''}</div>
               <div style="display:flex;align-items:center;gap:8px;">
@@ -12539,6 +12577,10 @@
               <input type="checkbox" id="wt-edit-photo-${templateId}" ${needsPhoto?'checked':''} style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
               Requires a proof photo on submission
             </label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-bottom:10px;cursor:pointer;">
+          <input type="checkbox" id="wt-edit-pdf-${templateId}" ${t.requiresPdf?'checked':''} style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
+          Requires a PDF file instead (e.g. a report) · PDF wajib
+        </label>
             <div class="help" style="font-size:11px;margin-bottom:10px;">Saving also updates this week's active copies — including submissions awaiting review. Already-approved copies keep their original points.</div>
             <div style="display:flex;gap:8px;">
               <button class="btn btn-primary btn-sm" data-wt-save="${templateId}">Save Changes</button>
@@ -12549,13 +12591,14 @@
           const newTitle = document.getElementById('wt-edit-title-'+templateId).value.trim();
           const newPoints = parseInt(document.getElementById('wt-edit-points-'+templateId).value, 10);
           const newRequiresPhoto = document.getElementById('wt-edit-photo-'+templateId).checked;
+          const newRequiresPdf = document.getElementById('wt-edit-pdf-'+templateId).checked;
           const newReviewerId = document.getElementById('wt-edit-reviewer-'+templateId).value || null;
           if(!newTitle || !newPoints || newPoints<=0) return;
           this.disabled = true; this.textContent = 'Saving…';
           const all = await getWeeklyTemplates();
           const idx = all.findIndex(x=>x.id===templateId);
           if(idx>-1){
-            all[idx].title = newTitle; all[idx].points = newPoints; all[idx].requiresPhoto = newRequiresPhoto;
+            all[idx].title = newTitle; all[idx].points = newPoints; all[idx].requiresPhoto = newRequiresPhoto; all[idx].requiresPdf = newRequiresPdf;
             all[idx].reviewerId = newReviewerId;
             await setList(K_WEEKLY_TEMPLATES, all);
             const targets = await getTargets();
@@ -12563,7 +12606,7 @@
             targets.forEach(t=>{
               if(t.templateId===templateId && t.isWeekly && t.status==='active'){
                 fieldChanges[t.id] = { title: newTitle, points: newPoints,
-                  requiresPhoto: newRequiresPhoto, reviewerId: newReviewerId };
+                  requiresPhoto: newRequiresPhoto, requiresPdf: newRequiresPdf, reviewerId: newReviewerId };
               }
             });
             if(Object.keys(fieldChanges).length) await applyTargetDeltas({ fieldChanges });
@@ -12602,7 +12645,7 @@
           return `
           <div style="padding:9px 0;border-top:1px solid var(--line);">
             <div class="ledger-row" style="border-top:none;padding:0;">
-              <div class="ledger-note">${escapeHtml(t.title)} <span style="font-size:10.5px;color:${needsPhoto?'var(--muted)':'var(--amber-dark)'};">${needsPhoto?'📷 Photo required':'✏️ Note only'}</span>
+              <div class="ledger-note">${escapeHtml(t.title)} <span style="font-size:10.5px;color:${needsPhoto?'var(--muted)':'var(--amber-dark)'};">${t.requiresPdf ? '📄 PDF required' : (needsPhoto?'📷 Photo required':'✏️ Note only')}</span>
                 ${t.workerId ? `<span style="font-size:10.5px;color:var(--amber-dark);font-weight:700;">&middot; ${
                   escapeHtml(nameById[t.workerId] || 'someone no longer here')} only</span>` : ''}
                 ${t.reviewerId ? `<span style="font-size:10.5px;color:var(--amber-dark);">&middot; reviewed by ${
@@ -12682,6 +12725,10 @@
                 Requires a proof photo on submission
               </label>
             </div>
+            <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-bottom:10px;cursor:pointer;margin-top:8px;">
+          <input type="checkbox" id="rt-edit-pdf-${templateId}" ${t.requiresPdf?'checked':''} style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
+          Requires a PDF file instead (e.g. a report) · PDF wajib
+        </label>
             <div class="field" style="margin-bottom:8px;">
               <label>Give it to</label>
               <select id="rt-edit-scope-${templateId}">
@@ -12721,6 +12768,7 @@
           const newTitle = document.getElementById('rt-edit-title-'+templateId).value.trim();
           const newPoints = parseInt(document.getElementById('rt-edit-points-'+templateId).value, 10);
           const newRequiresPhoto = document.getElementById('rt-edit-photo-'+templateId).checked;
+          const newRequiresPdf = document.getElementById('rt-edit-pdf-'+templateId).checked;
           const newMs = document.getElementById('rt-edit-ms-'+templateId).value.trim();
           const byWorker = document.getElementById('rt-edit-scope-'+templateId).value === 'worker';
           const newWorkerId = byWorker
@@ -12731,7 +12779,7 @@
           const all = await getRoleTemplates();
           const idx = all.findIndex(x=>x.id===templateId);
           if(idx>-1){
-            all[idx].title = newTitle; all[idx].points = newPoints; all[idx].requiresPhoto = newRequiresPhoto;
+            all[idx].title = newTitle; all[idx].points = newPoints; all[idx].requiresPhoto = newRequiresPhoto; all[idx].requiresPdf = newRequiresPdf;
             all[idx].titleMs = newMs;
             all[idx].reviewerId = newReviewerId;
             const wasPinnedTo = all[idx].workerId || null;
@@ -12761,7 +12809,7 @@
                 return;
               }
               fieldChanges[t.id] = { title: newTitle, points: newPoints,
-                requiresPhoto: newRequiresPhoto, reviewerId: newReviewerId };
+                requiresPhoto: newRequiresPhoto, requiresPdf: newRequiresPdf, reviewerId: newReviewerId };
             });
             if(Object.keys(fieldChanges).length) await applyTargetDeltas({ fieldChanges });
             if(dropIds.length) await applyTargetDeltas({ removeIds: dropIds });
@@ -13974,6 +14022,10 @@
           <input type="checkbox" id="sq-requires-photo" checked style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
           Requires a proof photo on submission
         </label>
+        <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin:-4px 0 14px;cursor:pointer;">
+          <input type="checkbox" id="sq-requires-pdf" style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
+          Requires a PDF file instead (e.g. a report) · PDF wajib
+        </label>
         <button class="btn btn-amber btn-block" id="sq-add">Create Challenger Task</button>
         <div id="sq-msg" style="margin-top:8px;font-size:12.5px;"></div>
       </div>
@@ -14046,7 +14098,7 @@
                 ${r.points} pts &middot; ${r.holders === 1 ? '1 worker holds it' : r.holders + ' workers hold it'}${bits.length ? ' &middot; ' + bits.join(', ') : ''}
               </div>
               <div style="color:var(--muted);font-size:11.5px;">
-                ${r.requiresPhoto ? 'Proof photo required' : 'No proof photo'}${r.deadline ? ' &middot; deadline ' + escapeHtml(String(r.deadline).slice(0,16).replace('T',' ')) : (r.deadlineDropped ? ' &middot; its old deadline has already passed, so it comes back without one' : ' &middot; no deadline')}
+                ${r.requiresPdf ? 'PDF file required' : (r.requiresPhoto ? 'Proof photo required' : 'No proof photo')}${r.deadline ? ' &middot; deadline ' + escapeHtml(String(r.deadline).slice(0,16).replace('T',' ')) : (r.deadlineDropped ? ' &middot; its old deadline has already passed, so it comes back without one' : ' &middot; no deadline')}
               </div>
             </div>
           </label>`;
@@ -14121,7 +14173,8 @@
         mode: sqMode(),
         assignRoles: sqAssign.value().roles,
         assignToIds: sqAssign.value().workerIds,
-        requiresPhoto: $v('sq-requires-photo').checked
+        requiresPhoto: $v('sq-requires-photo').checked,
+        requiresPdf: $v('sq-requires-pdf').checked
       };
     };
     const fillSqForm = t => {
@@ -14138,6 +14191,7 @@
         (aRoles.length || ids.length) ? { roles: aRoles, workerIds: ids } : undefined);
       setSqMode(t ? (t.mode || (ids.length ? 'direct' : 'open')) : 'open');
       $v('sq-requires-photo').checked = t ? t.requiresPhoto !== false : true;
+      $v('sq-requires-pdf').checked = !!(t && t.requiresPdf);
       sqPicker = mountPeoplePicker(document.getElementById('sq-picker'), 'sqp', roles, workers,
         t ? { roles: t.roles || [], workerIds: t.workerIds || [] } : undefined);
     };
@@ -14198,6 +14252,7 @@
       const assignIds = direct ? sqAssignIds() : [];
       const { roles: selectedRoles, workerIds: selectedWorkers } = sqPicker.value();
       const requiresPhoto = document.getElementById('sq-requires-photo').checked;
+      const requiresPdf = document.getElementById('sq-requires-pdf').checked;
       const msg = document.getElementById('sq-msg');
       if(!title || !points || points<=0){ msg.style.color='var(--red)'; msg.textContent='Please fill in a description and valid points.'; return; }
       if(!direct && (!capacity || capacity<=0)){ msg.style.color='var(--red)'; msg.textContent='Capacity must be a valid number, at least 1.'; return; }
@@ -14210,7 +14265,7 @@
       const now = new Date();
       const opensAtMs = now.getTime() + (opensHours*60 + opensMinutes)*60*1000;
       const res = await mutateSideQuests(quests => quests.concat([{
-        id: questId, title, points, requiresPhoto, expiresAtFixed: expiresAtFixed || null,
+        id: questId, title, points, requiresPhoto, requiresPdf, expiresAtFixed: expiresAtFixed || null,
         roles: direct ? [] : selectedRoles,
         workerIds: direct ? [] : selectedWorkers,
         // A directly assigned task holds exactly one place per person given it.
@@ -14227,7 +14282,7 @@
         const assigned = assignIds.map(wid => ({
           id: uid(), workerId: wid, title, points,
           period: 'Challenger Task', status: 'active', createdAt: todayStr(),
-          requiresPhoto, sideQuestId: questId, acceptedAt: new Date().toISOString(),
+          requiresPhoto, requiresPdf, sideQuestId: questId, acceptedAt: new Date().toISOString(),
           // Same deadline the normal accept flow computes — without this the
           // expiry sweep has nothing to check against, and a directly
           // assigned task can sit "in progress" forever no matter how far
@@ -14312,7 +14367,7 @@
       return `
         <div class="card" style="margin-bottom:10px;">
           <div class="ledger-row" style="border-top:none;padding:0;">
-            <div class="ledger-note">${escapeHtml(sq.title)} <span style="font-size:10.5px;color:${needsPhoto?'var(--muted)':'var(--amber-dark)'};">${needsPhoto?'📷 Photo required':'✏️ Note only'}</span>${sq.active===false ? ' <span style="font-size:10px;color:var(--red);">CLOSED</span>' : ''}</div>
+            <div class="ledger-note">${escapeHtml(sq.title)} <span style="font-size:10.5px;color:${needsPhoto?'var(--muted)':'var(--amber-dark)'};">${sq.requiresPdf ? '📄 PDF required' : (needsPhoto?'📷 Photo required':'✏️ Note only')}</span>${sq.active===false ? ' <span style="font-size:10px;color:var(--red);">CLOSED</span>' : ''}</div>
             <div style="display:flex;align-items:center;gap:8px;">
               <span class="target-pts">${sq.points} pts</span>
               <button class="btn btn-ghost btn-sm" data-sq-toggle="${sq.id}" style="padding:4px 9px;">${sq.active===false ? 'Reopen' : 'Close'}</button>
