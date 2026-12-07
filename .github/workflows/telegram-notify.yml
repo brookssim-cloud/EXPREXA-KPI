@@ -2,12 +2,13 @@ name: Telegram Notify — Exprexa Performance
 
 on:
   schedule:
-    # One morning digest a day. GitHub's cron uses UTC — Malaysia is UTC+8,
-    # so these are 9:00, 9:30, 10:00, 10:30 and 11:00am Malaysia time. The
-    # script sends on the first of these that runs and skips the rest, so a
-    # late or skipped GitHub run still gets the digest out.
-    - cron: '0,30 1-2 * * *'
-    - cron: '0 3 * * *'
+    # One morning digest a day. GitHub's cron uses UTC — Malaysia is UTC+8.
+    # GitHub delays or drops scheduled runs when it is busy, worst of all on
+    # the hour, so these sit at :07 and :37 — 9:07, 9:37, 10:07 … 12:37pm
+    # Malaysia time, every 30 minutes. The script sends on the first one that
+    # actually runs and skips the rest, so one dropped run costs 30 minutes,
+    # not the whole morning.
+    - cron: '7,37 1-4 * * *'
   workflow_dispatch:
     inputs:
       force:
