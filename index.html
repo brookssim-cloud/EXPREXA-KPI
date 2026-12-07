@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-07i';
+  const APP_BUILD = '2026-12-07k';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -2473,6 +2473,16 @@
   });
   // The "or attach a PDF" box under a photo picker. onPick gets the File, or
   // null when cleared.
+  // "Requires a proof photo" and "Requires a PDF file instead" are one choice:
+  // ticking one clears the other, on every task form (add and edit).
+  document.addEventListener('change', e => {
+    const el = e.target; if(!el || el.type !== 'checkbox' || !el.checked || !el.id) return;
+    const pairs = [[/^(rt|wt|sq)-requires-photo$/, '$1-requires-pdf'], [/^(rt|wt|sq)-requires-pdf$/, '$1-requires-photo'],
+                   [/^(rt|wt)-edit-photo-(.+)$/, '$1-edit-pdf-$2'], [/^(rt|wt)-edit-pdf-(.+)$/, '$1-edit-photo-$2']];
+    for(const [re, to] of pairs){
+      if(re.test(el.id)){ const other = document.getElementById(el.id.replace(re, to)); if(other) other.checked = false; break; }
+    }
+  });
   function pdfPickerHtml(key){
     return `<div style="margin-top:8px;padding:9px 11px;border:1.5px dashed var(--line);border-radius:10px;">
       <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">📄 Or attach a PDF instead · Atau lampirkan PDF</div>
@@ -11976,7 +11986,7 @@
         </div>
         <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:10px;cursor:pointer;">
           <input type="checkbox" id="rt-requires-pdf"  style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
-          Requires a PDF file instead (e.g. a report) · PDF wajib
+          Requires a PDF file
         </label>
         <button class="btn btn-amber btn-block" id="rt-add">Add Daily Target</button>
         <div id="rt-msg" style="margin-top:8px;font-size:12.5px;"></div>
@@ -12025,7 +12035,7 @@
         </label>
         <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:10px;cursor:pointer;margin-top:-6px;margin-bottom:14px;">
           <input type="checkbox" id="wt-requires-pdf"  style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
-          Requires a PDF file instead (e.g. a report) · PDF wajib
+          Requires a PDF file
         </label>
         <button class="btn btn-amber btn-block" id="wt-add">Add Weekly Target</button>
         <div id="wt-msg" style="margin-top:8px;font-size:12.5px;"></div>
@@ -12574,12 +12584,12 @@
               </select>
             </div>
             <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-bottom:10px;cursor:pointer;">
-              <input type="checkbox" id="wt-edit-photo-${templateId}" ${needsPhoto?'checked':''} style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
+              <input type="checkbox" id="wt-edit-photo-${templateId}" ${needsPhoto && !t.requiresPdf?'checked':''} style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
               Requires a proof photo on submission
             </label>
             <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-bottom:10px;cursor:pointer;">
           <input type="checkbox" id="wt-edit-pdf-${templateId}" ${t.requiresPdf?'checked':''} style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
-          Requires a PDF file instead (e.g. a report) · PDF wajib
+          Requires a PDF file
         </label>
             <div class="help" style="font-size:11px;margin-bottom:10px;">Saving also updates this week's active copies — including submissions awaiting review. Already-approved copies keep their original points.</div>
             <div style="display:flex;gap:8px;">
@@ -12721,13 +12731,13 @@
               <div class="field" style="margin-bottom:0;"><label>Points</label>
                 <input type="number" id="rt-edit-points-${templateId}" value="${t.points}" min="1"></div>
               <label class="rt-photo" style="font-size:12.5px;">
-                <input type="checkbox" id="rt-edit-photo-${templateId}" ${needsPhoto?'checked':''} style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
+                <input type="checkbox" id="rt-edit-photo-${templateId}" ${needsPhoto && !t.requiresPdf?'checked':''} style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
                 Requires a proof photo on submission
               </label>
             </div>
             <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-bottom:10px;cursor:pointer;margin-top:8px;">
           <input type="checkbox" id="rt-edit-pdf-${templateId}" ${t.requiresPdf?'checked':''} style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
-          Requires a PDF file instead (e.g. a report) · PDF wajib
+          Requires a PDF file
         </label>
             <div class="field" style="margin-bottom:8px;">
               <label>Give it to</label>
@@ -14024,7 +14034,7 @@
         </label>
         <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin:-4px 0 14px;cursor:pointer;">
           <input type="checkbox" id="sq-requires-pdf" style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
-          Requires a PDF file instead (e.g. a report) · PDF wajib
+          Requires a PDF file
         </label>
         <button class="btn btn-amber btn-block" id="sq-add">Create Challenger Task</button>
         <div id="sq-msg" style="margin-top:8px;font-size:12.5px;"></div>
@@ -14190,8 +14200,8 @@
       sqAssign = mountPeoplePicker(document.getElementById('sqa-picker'), 'sqd', roles, workers,
         (aRoles.length || ids.length) ? { roles: aRoles, workerIds: ids } : undefined);
       setSqMode(t ? (t.mode || (ids.length ? 'direct' : 'open')) : 'open');
-      $v('sq-requires-photo').checked = t ? t.requiresPhoto !== false : true;
       $v('sq-requires-pdf').checked = !!(t && t.requiresPdf);
+      $v('sq-requires-photo').checked = t ? (t.requiresPhoto !== false && !t.requiresPdf) : true;
       sqPicker = mountPeoplePicker(document.getElementById('sq-picker'), 'sqp', roles, workers,
         t ? { roles: t.roles || [], workerIds: t.workerIds || [] } : undefined);
     };
