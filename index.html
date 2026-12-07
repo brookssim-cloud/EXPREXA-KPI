@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-07d';
+  const APP_BUILD = '2026-12-07g';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -2362,8 +2362,159 @@
     return 'Failed';
   }
 
+  // ---- PDF attachments ----
+  // A PDF can stand in for the photo as proof. PDFs are far too big for a
+  // Firestore document, so they go to the owner's own Google Drive through a
+  // small Google Apps Script web app running as the owner (Access tab holds
+  // its address and key). Only the Drive file id, the name and the size are
+  // kept on the submission; the file stays private in that Drive, and is
+  // fetched back through the same script when someone taps it.
+  const PDF_MAX_BYTES = 10 * 1024 * 1024;
+  let _driveCfg = null;
+  async function driveCfg(){
+    if(_driveCfg) return _driveCfg;
+    const st = await getSettings();
+    const c = { url: String(st.pdfDriveUrl || '').trim(), key: String(st.pdfDriveKey || '') };
+    if(c.url && c.key) _driveCfg = c;
+    return c;
+  }
+  const toBase64 = buf => { const b = new Uint8Array(buf); let s = ''; for(let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(s); };
+  async function uploadPdf(file, by){
+    if(!file) throw new Error('No file picked.');
+    const isPdf = /pdf$/i.test(file.type || '') || /\.pdf$/i.test(file.name || '');
+    if(!isPdf) throw new Error('Only PDF files can be attached. · Hanya fail PDF boleh dilampirkan.');
+    if(file.size > PDF_MAX_BYTES) throw new Error('That PDF is over 10 MB. · PDF itu melebihi 10 MB.');
+    const cfg = await driveCfg();
+    if(!cfg.url || !cfg.key) throw new Error('PDF upload is not set up yet — send a photo instead, and tell the admin. · Muat naik PDF belum disediakan.');
+    const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 90000);
+    try{
+      // Sent as text/plain so the browser does not ask permission first
+      // (Apps Script cannot answer that), which keeps it a single request.
+      const res = await fetch(cfg.url, { method: 'POST', signal: ctl.signal, headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ key: cfg.key, name: String(file.name || 'file.pdf').slice(0, 120), by: String(by || '').slice(0, 40), data: toBase64(await file.arrayBuffer()) }) });
+      const out = await res.json().catch(() => ({}));
+      if(!out.id) throw new Error(out.error ? 'Upload refused: ' + out.error : 'Upload failed (' + res.status + ').');
+      return { id: out.id, name: String(file.name || 'file.pdf').slice(0, 120), bytes: file.size, where: 'drive' };
+    }catch(e){
+      throw new Error(e.name === 'AbortError' ? 'The upload took too long — check your signal and try again. · Muat naik terlalu lama, cuba lagi.' : e.message);
+    }finally{ clearTimeout(t); }
+  }
+  // Making a big PDF smaller before it is sent. A phone-scanned PDF is mostly
+  // full-size photographs; each page is drawn again at about 150 dpi as a
+  // JPEG and put back into a new PDF, which commonly takes several MB down to
+  // a few hundred KB. A PDF made of text (an export from SQL Account) is
+  // already small, and redrawing it could make it bigger, so the smaller of
+  // the two is kept. The libraries load only when a big PDF is picked.
+  const PDF_SHRINK_FROM = 800 * 1024;     // leave anything smaller alone
+  const PDF_PICK_MAX = 40 * 1024 * 1024;  // may be picked if it shrinks under the 10 MB limit
+  const PDF_SHRINK_MAX_PAGES = 40;
+  const loadScriptOnce = (() => { const seen = {}; return src => seen[src] || (seen[src] = new Promise((ok, no) => {
+    const el = document.createElement('script'); el.src = src; el.onload = ok; el.onerror = () => { delete seen[src]; no(new Error('Could not load ' + src)); };
+    document.head.appendChild(el); })); })();
+  async function shrinkPdf(file, onStep){
+    if(!file || file.size < PDF_SHRINK_FROM) return file;
+    await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js');
+    await loadScriptOnce('https://cdnjs.cloudflare.com/ajax/libs/pdf-lib/1.17.1/pdf-lib.min.js');
+    const pdfjs = window.pdfjsLib;
+    pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    const src = await pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+    if(src.numPages > PDF_SHRINK_MAX_PAGES) return file;    // too much for a phone to redraw
+    const out = await PDFLib.PDFDocument.create({ updateMetadata: false });
+    const canvas = document.createElement('canvas'), ctx = canvas.getContext('2d');
+    for(let i = 1; i <= src.numPages; i++){
+      if(onStep) onStep(i, src.numPages);
+      const page = await src.getPage(i);
+      const base = page.getViewport({ scale: 1 });                 // PDF points, 72 per inch
+      const scale = Math.min(150 / 72, 1600 / Math.max(base.width, base.height));
+      const vp = page.getViewport({ scale });
+      canvas.width = Math.ceil(vp.width); canvas.height = Math.ceil(vp.height);
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      const jpg = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.6));
+      const img = await out.embedJpg(new Uint8Array(await jpg.arrayBuffer()));
+      out.addPage([base.width, base.height]).drawImage(img, { x: 0, y: 0, width: base.width, height: base.height });
+      page.cleanup();
+    }
+    canvas.width = canvas.height = 0;
+    const bytes = await out.save();
+    if(bytes.byteLength >= file.size * 0.9) return file;          // not worth it: keep the original
+    return new File([bytes], file.name.replace(/\.pdf$/i, '') + '.pdf', { type: 'application/pdf' });
+  }
+  const fmtBytes = n => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
+  function pdfChipHtml(f){
+    if(!f || !f.id) return '';
+    return `<button type="button" class="btn btn-ghost btn-sm" data-pdf="${escapeHtml(f.id)}" data-pdf-name="${escapeHtml(f.name || 'file.pdf')}"
+      style="margin-top:8px;width:auto;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">📄 ${escapeHtml(f.name || 'file.pdf')}${f.bytes ? ' · ' + fmtBytes(f.bytes) : ''}</button>`;
+  }
+  async function openPdf(id, name){
+    // Opened first, filled in after the download: a window opened after an
+    // await counts as a pop-up and phones block it.
+    const win = window.open('', '_blank');
+    if(win) win.document.write('<p style="font-family:sans-serif;padding:20px;">Opening ' + String(name || 'PDF').replace(/</g, '&lt;') + '…</p>');
+    try{
+      const cfg = await driveCfg();
+      const res = await fetch(cfg.url + (cfg.url.indexOf('?') > -1 ? '&' : '?') + 'key=' + encodeURIComponent(cfg.key) + '&id=' + encodeURIComponent(id));
+      const out = await res.json();
+      if(!out.data) throw new Error(out.error || 'not found');
+      const bin = atob(out.data), arr = new Uint8Array(bin.length);
+      for(let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      const url = URL.createObjectURL(new Blob([arr], { type: 'application/pdf' }));
+      if(win) win.location.href = url;
+      else { const a = document.createElement('a'); a.href = url; a.download = name || 'file.pdf'; document.body.appendChild(a); a.click(); a.remove(); }
+      setTimeout(() => URL.revokeObjectURL(url), 120000);
+    }catch(e){
+      if(win) win.close();
+      alert('Could not open that PDF. Check your connection and try again.');
+    }
+  }
+  document.addEventListener('click', e => {
+    const b = e.target.closest && e.target.closest('[data-pdf]');
+    if(b){ e.preventDefault(); openPdf(b.dataset.pdf, b.dataset.pdfName); }
+  });
+  // The "or attach a PDF" box under a photo picker. onPick gets the File, or
+  // null when cleared.
+  function pdfPickerHtml(key){
+    return `<div style="margin-top:8px;padding:9px 11px;border:1.5px dashed var(--line);border-radius:10px;">
+      <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">📄 Or attach a PDF instead · Atau lampirkan PDF</div>
+      <input type="file" accept="application/pdf,.pdf" id="pdf-${key}">
+      <div id="pdfname-${key}" style="font-size:11.5px;margin-top:4px;"></div>
+    </div>`;
+  }
+  function wirePdfPicker(key, onPick){
+    const el = document.getElementById('pdf-' + key), lab = document.getElementById('pdfname-' + key);
+    if(!el) return;
+    let turn = 0;
+    el.onchange = async () => {
+      const mine = ++turn;                    // a newer pick wins over a slow older one
+      const f = el.files && el.files[0];
+      onPick(null);
+      if(!f){ lab.textContent = ''; return; }
+      const isPdf = /pdf$/i.test(f.type || '') || /\.pdf$/i.test(f.name || '');
+      const bad = msg => { el.value = ''; lab.style.color = 'var(--red)'; lab.textContent = msg; };
+      if(!isPdf) return bad('Only PDF files. · Hanya fail PDF.');
+      if(f.size > PDF_PICK_MAX) return bad('Over 40 MB — too big. · Melebihi 40 MB.');
+      let use = f;
+      if(f.size >= PDF_SHRINK_FROM){
+        lab.style.color = 'var(--muted)'; lab.textContent = 'Making it smaller… · Mengecilkan fail…';
+        try{
+          use = await shrinkPdf(f, (i, n) => { if(mine === turn) lab.textContent = 'Making it smaller… page ' + i + ' of ' + n + ' · Mengecilkan…'; });
+        }catch(e){ console.error('PDF shrink skipped:', e); use = f; }
+        if(mine !== turn) return;
+      }
+      if(use.size > PDF_MAX_BYTES) return bad('Still over 10 MB after shrinking — split it into smaller PDFs. · Masih melebihi 10 MB.');
+      lab.style.color = 'var(--green)';
+      lab.textContent = '✓ ' + f.name + ' · ' + (use !== f ? fmtBytes(f.size) + ' → ' + fmtBytes(use.size) + ' (made smaller)' : fmtBytes(use.size));
+      onPick(use);
+    };
+  }
+
   function lazyPhotoSlot(sub, cls){
-    if(!sub.hasPhoto && !sub.photo) return null;
+    const chip = pdfChipHtml(sub.file);
+    if(!sub.hasPhoto && !sub.photo) return chip || null;
+    if(chip) return lazyPhotoSlotInner(sub, cls) + '<div>' + chip + '</div>';
+    return lazyPhotoSlotInner(sub, cls);
+  }
+  function lazyPhotoSlotInner(sub, cls){
     // Legacy submission with the image still on the document — show it now,
     // there's nothing to fetch.
     if(sub.photo){
@@ -2417,6 +2568,7 @@
     try{
       const { photo, ...meta } = sub;
       meta.hasPhoto = !!photo;
+      if(!meta.file) delete meta.file;
       // The task title is copied onto the submission. Looking it up from the
       // target later fails once that target is gone, which is why older log
       // entries show no name.
@@ -3080,7 +3232,7 @@
   //    on a weak signal. The submission is saved by then, so it no longer
   //    holds up the message.
   const SLOW_SUBMIT_MS = 12000;
-  async function runSubmit({ subId, attempt, targetId, worker, photo, photoTakenAt, photoLive, note, sendBtn, msg, onDone }){
+  async function runSubmit({ subId, attempt, targetId, worker, photo, photoTakenAt, photoLive, note, sendBtn, msg, onDone, file }){
     sendBtn.disabled = true; sendBtn.textContent = 'Submitting…';
     msg.style.color = 'var(--muted)';
     msg.textContent = '';
@@ -3101,7 +3253,7 @@
     }, SLOW_SUBMIT_MS);
 
     const res = await addSub({
-      id: subId, targetId, workerId: worker.id, photo, note,
+      id: subId, targetId, workerId: worker.id, photo, note, file: file || null,
       // When the shutter was pressed, so a reviewer can see the photo was
       // taken at the job rather than dug out of a gallery afterwards.
       // photoLive is false where the phone gave no capture time at all —
@@ -7013,6 +7165,7 @@
             <input type="file" accept="image/*" id="xw-file">
             <img class="thumb-preview" id="xw-thumb">
           </div>
+          ${pdfPickerHtml('xw')}
           <button class="btn btn-primary btn-sm" id="xw-send">Send to admin · Hantar kepada admin</button>
           <div id="xw-msg" style="margin-top:6px;font-size:12px;"></div>
         </div>`;
@@ -7041,6 +7194,8 @@
         noteCount.textContent = n + ' / 400';
         noteCount.style.color = n >= 380 ? 'var(--red)' : 'var(--muted)';
       };
+      let pdfFile = null, pdfUp = null;
+      wirePdfPicker('xw', f => { pdfFile = f; pdfUp = null; });
       const fileEl = document.getElementById('xw-file');
       fileEl.onchange = async () => {
         if(!fileEl.files[0]) return;
@@ -7058,8 +7213,12 @@
         if(!date || date > today || date < minDate) return fail(`Pick the date it happened, within the last ${EXTRA_MAX_DAYS_BACK} days.`,
           `Pilih tarikh ia berlaku, dalam tempoh ${EXTRA_MAX_DAYS_BACK} hari lepas.`);
         if(note.length < 3) return fail('Say briefly what you did.', 'Terangkan secara ringkas apa yang anda buat.');
-        if(!compressed) return fail('Attach a photo as proof.', 'Lampirkan gambar sebagai bukti.');
+        if(!compressed && !pdfFile) return fail('Attach a photo or a PDF as proof.', 'Lampirkan gambar atau PDF sebagai bukti.');
         sendEl.disabled = true; sendEl.textContent = 'Sending… · Menghantar…';
+        if(pdfFile && !pdfUp){
+          try{ pdfUp = await uploadPdf(pdfFile, worker.name); }
+          catch(e){ sendEl.disabled = false; sendEl.textContent = 'Send to admin · Hantar kepada admin'; return fail(e.message, ''); }
+        }
         try{
           // Counted again from the server, not from the page — they may
           // have sent one from another phone since it loaded.
@@ -7068,10 +7227,11 @@
             sendEl.disabled = false; sendEl.textContent = 'Send to admin · Hantar kepada admin';
             return fail(`You have already sent ${EXTRA_DAILY_CAP} today.`, `Anda sudah menghantar ${EXTRA_DAILY_CAP} hari ini.`);
           }
-          await db.collection(EXTRA_PHOTOS).doc(claimId).set({ photo: compressed, at: new Date().toISOString() });
+          if(compressed) await db.collection(EXTRA_PHOTOS).doc(claimId).set({ photo: compressed, at: new Date().toISOString() });
           const claim = { id: claimId, workerId: worker.id, workerName: worker.name || '',
             kind, opt, points: extraPoints({ kind, opt }), activityDate: date, note,
-            hasPhoto: true, status: 'pending', submittedAt: new Date().toISOString() };
+            hasPhoto: !!compressed, status: 'pending', submittedAt: new Date().toISOString() };
+          if(pdfUp) claim.file = pdfUp;
           await db.collection(EXTRA_COLLECTION).doc(claimId).set(claim);
           renderExtraWork(host, worker);
         }catch(e){
@@ -7280,7 +7440,8 @@
             &middot; sent ${escapeHtml(new Date(c.submittedAt).toLocaleString())}${admOf(c) && who.ownerTag ? ' &middot; ' + who.ownerTag(admOf(c)) : ''}</div></div>
           <div class="target-pts">+${extraPoints(c)} pts</div>
         </div>
-        <div class="sub-photo-slot" data-xw-photo="${escapeHtml(c.id)}" style="margin-top:10px;font-size:11.5px;color:var(--muted);">Loading photo…</div>
+        ${c.hasPhoto !== false ? `<div class="sub-photo-slot" data-xw-photo="${escapeHtml(c.id)}" style="margin-top:10px;font-size:11.5px;color:var(--muted);">Loading photo…</div>` : ''}
+        ${c.file ? '<div>' + pdfChipHtml(c.file) + '</div>' : ''}
         ${c.note ? `<div class="sub-note">${escapeHtml(c.note)}</div>` : ''}
         <div class="help" style="margin-top:6px;">Points only — approving or rejecting does not change this person's score.</div>
         ${mayAct(c) ? `<input type="text" class="rv-remark" id="xw-remark-${escapeHtml(c.id)}" placeholder="Remark for the worker — required if you reject" style="width:100%;margin-top:10px;padding:9px 11px;border:1.5px solid var(--line);border-radius:8px;font-size:12.5px;box-sizing:border-box;">
@@ -7415,7 +7576,7 @@
     const note = sub.note ? `<div style="font-size:12px;margin-top:4px;color:var(--ink);">📝 ${mine ? 'Your note · Nota anda' : 'Note'}: ${escapeHtml(sub.note)}</div>` : '';
     const pic = sub.hasPhoto === false ? '' :
       `<button type="button" class="btn btn-ghost btn-sm" data-sent-photo="${escapeHtml(sub.id)}" style="margin-top:5px;padding:3px 10px;font-size:12px;">📷 ${mine ? 'Your photo · Gambar anda' : 'View photo'}</button>`;
-    return note + pic;
+    return note + pic + (sub.file ? '<div>' + pdfChipHtml(sub.file) + '</div>' : '');
   }
   function wireSentPhotos(root){
     root.querySelectorAll('[data-sent-photo]').forEach(btn => {
@@ -7571,6 +7732,7 @@
             <input type="file" accept="image/*" id="ah-file">
             <img class="thumb-preview" id="ah-thumb">
           </div>
+          ${pdfPickerHtml('ah')}
           <button class="btn btn-primary btn-sm" id="ah-send" disabled>Send to admin · Hantar kepada admin</button>
           <div id="ah-msg" style="margin-top:6px;font-size:12px;"></div>
         </div>`;
@@ -7581,6 +7743,8 @@
       const thumb  = document.getElementById('ah-thumb');
       const sendEl = document.getElementById('ah-send');
       const msgEl  = document.getElementById('ah-msg');
+      let pdfFile = null, pdfUp = null;
+      wirePdfPicker('ah', f => { pdfFile = f; pdfUp = null; sendEl.disabled = !(compressed || pdfFile); });
       fileEl.onchange = async () => {
         if(!fileEl.files[0]) return;
         sendEl.disabled = true;
@@ -7597,9 +7761,13 @@
         // Any hour counts now: a problem solved at 11am is as real as one at 11pm.
         if(!date || date > today || date < addDaysMY(today, -30)){ msgEl.textContent = 'Pick the day it happened, within the last 30 days. · Pilih tarikh ia berlaku, dalam 30 hari lepas.'; return; }
         if(note.length < 3){ msgEl.textContent = 'Say briefly what the problem was and what you did. · Terangkan ringkas masalah dan apa yang anda buat.'; return; }
-        if(!compressed){ msgEl.textContent = 'Attach a photo or screenshot. · Lampirkan gambar atau tangkapan skrin.'; return; }
+        if(!compressed && !pdfFile){ msgEl.textContent = 'Attach a photo, screenshot or PDF. · Lampirkan gambar, tangkapan skrin atau PDF.'; return; }
 
         sendEl.disabled = true; sendEl.textContent = 'Sending…';
+        if(pdfFile && !pdfUp){
+          try{ pdfUp = await uploadPdf(pdfFile, worker.name); }
+          catch(e){ msgEl.textContent = e.message; sendEl.disabled = false; sendEl.textContent = 'Send to admin · Hantar kepada admin'; return; }
+        }
         // Re-read rather than trust the number drawn when the page loaded —
         // they may have logged one on another device since.
         const fresh = await getTargets().catch(() => null);
@@ -7629,7 +7797,7 @@
         const res = await addSub({
           id: subId, workerId: worker.id, targetId: target.id,
           status: 'pending', submittedAt: new Date().toISOString(),
-          note, photo: compressed,
+          note, photo: compressed, file: pdfUp || null,
           taskTitle: target.title, taskPoints: pts, taskKind: 'afterhours'
         });
         if(!res.ok){
@@ -8543,11 +8711,14 @@
                 Nothing happens when you tap? Turn on Camera for this app in your phone settings.
               </div>
             </div>
+            ${pdfPickerHtml('t-' + targetId)}
             <textarea id="note-${targetId}" placeholder="Optional note" rows="2" style="width:100%;padding:9px 11px;border:1.5px solid var(--line);border-radius:8px;font-family:'Inter',sans-serif;font-size:13.5px;margin-bottom:8px;"></textarea>
             <button class="btn btn-primary btn-sm" id="send-${targetId}" disabled>Submit for Review</button>
             <div id="submsg-${targetId}" style="margin-top:6px;font-size:12px;"></div>
           `;
           let compressed = null, takenAt = null, liveShot = false;
+          // A PDF can stand in for the photo. Uploaded once, kept for retries.
+          let pdfFile = null, pdfUp = null;
           // Minted once per open form, not per tap — see runSubmit.
           const subId = uid();
           let attempt = 0;
@@ -8555,6 +8726,7 @@
           const thumb = document.getElementById('thumb-'+targetId);
           const sendBtn = document.getElementById('send-'+targetId);
           const msgEl = document.getElementById('submsg-'+targetId);
+          wirePdfPicker('t-' + targetId, f => { pdfFile = f; pdfUp = null; sendBtn.disabled = !(compressed || pdfFile); });
           fileInput.onchange = async ()=>{
             const file = fileInput.files[0];
             if(!file) return;
@@ -8568,6 +8740,7 @@
               fileInput.value = '';
               thumb.style.display = 'none';
               compressed = null; takenAt = null; liveShot = false;
+              sendBtn.disabled = !pdfFile;
               msgEl.style.color = 'var(--red)';
               msgEl.textContent = 'That photo was taken ' + (fresh.staleMinutes > 1440
                 ? Math.round(fresh.staleMinutes/1440) + ' day(s) ago'
@@ -8588,10 +8761,15 @@
             }
           };
           sendBtn.onclick = async ()=>{
-            if(!compressed) return;
+            if(!compressed && !pdfFile) return;
+            if(pdfFile && !pdfUp){
+              sendBtn.disabled = true; msgEl.style.color = 'var(--muted)'; msgEl.textContent = 'Uploading PDF… · Memuat naik PDF…';
+              try{ pdfUp = await uploadPdf(pdfFile, worker.name); }
+              catch(e){ sendBtn.disabled = false; msgEl.style.color = 'var(--red)'; msgEl.textContent = e.message; return; }
+            }
             attempt++;
             await runSubmit({
-              subId, attempt, targetId, worker,
+              subId, attempt, targetId, worker, file: pdfUp,
               photo: compressed,
               photoTakenAt: takenAt,
               photoLive: liveShot,
@@ -10365,6 +10543,17 @@
 
     el.innerHTML = `
       <div class="card" style="margin-bottom:14px;">
+        <h3>PDF proof — Google Drive</h3>
+        <div class="help">Where PDFs that workers attach as proof are saved: your own Google Drive, through the small Google Apps Script you set up (see the setup notes in the script file). Paste its Web app address (ends in <b>/exec</b>) and the same key you put in the script.</div>
+        <div class="field"><label>Web app address</label>
+          <input type="url" id="ac-drive-url" value="${escapeHtml(settings.pdfDriveUrl || '')}" placeholder="https://script.google.com/macros/s/…/exec"></div>
+        <div class="field"><label>Key</label>
+          <input type="text" id="ac-drive-key" value="${escapeHtml(settings.pdfDriveKey || '')}" placeholder="The same key as in the script"></div>
+        <button class="btn btn-ghost btn-sm" id="ac-drive-save">Save</button>
+        <button class="btn btn-ghost btn-sm" id="ac-drive-test">Test it</button>
+        <div id="ac-drive-msg" style="margin-top:8px;font-size:12px;"></div>
+      </div>
+      <div class="card" style="margin-bottom:14px;">
         <h3>Owner</h3>
         <div class="field"><label>Display name</label>
           <input type="text" id="ac-ownername" value="${escapeHtml(ownerName(settings))}" placeholder="Owner"></div>
@@ -10523,6 +10712,27 @@
       } else fail('Could not save — try again.');
     };
 
+    document.getElementById('ac-drive-save').onclick = async () => {
+      const m = document.getElementById('ac-drive-msg');
+      const url = document.getElementById('ac-drive-url').value.trim(), key = document.getElementById('ac-drive-key').value.trim();
+      if(url && !/^https:\/\/script\.google\.com\/macros\/s\/[^/]+\/exec$/.test(url)){ m.style.color = 'var(--red)'; m.textContent = 'That does not look like an Apps Script web app address (it ends in /exec).'; return; }
+      const fresh = await getSettings();
+      const ok = await setSettings({ ...fresh, pdfDriveUrl: url, pdfDriveKey: key });
+      _driveCfg = null;
+      m.style.color = ok ? 'var(--green)' : 'var(--red)';
+      m.textContent = ok ? 'Saved. Tap "Test it" to check.' : 'Could not save — try again.';
+    };
+    document.getElementById('ac-drive-test').onclick = async () => {
+      const m = document.getElementById('ac-drive-msg');
+      m.style.color = 'var(--muted)'; m.textContent = 'Sending a small test PDF…';
+      try{
+        _driveCfg = null;
+        const tiny = new File([`%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj 3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF`], 'connection-test.pdf', { type: 'application/pdf' });
+        const up = await uploadPdf(tiny, 'TEST');
+        m.style.color = 'var(--green)';
+        m.innerHTML = '✓ Working — a file named "… TEST - connection-test.pdf" is now in your Drive folder (you can delete it). ' + pdfChipHtml(up);
+      }catch(e){ m.style.color = 'var(--red)'; m.textContent = '✗ ' + e.message; }
+    };
     document.getElementById('ac-ownersave').onclick = async function(){
       const name = document.getElementById('ac-ownername').value.trim();
       const msg = document.getElementById('ac-ownermsg');
@@ -13675,8 +13885,9 @@
       const w = workerMap[s.workerId]; const t = targetMap[s.targetId];
       const dt = new Date(s.submittedAt);
       const photoCell = s._extra
-        ? `<div class="log-table-thumb" data-xw-logphoto="${escapeHtml(s._extra.id)}" style="display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--muted);background:var(--paper);">…</div>`
-        : (s.hasPhoto || s.photo)
+        ? (s._extra.hasPhoto === false && s._extra.file ? pdfChipHtml(s._extra.file)
+          : `<div class="log-table-thumb" data-xw-logphoto="${escapeHtml(s._extra.id)}" style="display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--muted);background:var(--paper);">…</div>` + (s._extra.file ? pdfChipHtml(s._extra.file) : ''))
+        : (s.hasPhoto || s.photo || s.file)
         ? (lazyPhotoSlot(s, 'log-table-thumb') || '')
         : `<div class="log-table-thumb" style="display:flex;align-items:center;justify-content:center;font-size:15px;color:var(--muted);background:var(--paper);">📝</div>`;
       return `
