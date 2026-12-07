@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-07k';
+  const APP_BUILD = '2026-12-08a';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -8678,7 +8678,7 @@
             </div>
             <div class="target-pts">+${t.points} pts</div>
           </div>
-          ${canSubmit ? `<div class="target-actions"><button class="btn btn-amber btn-sm" data-submit="${t.id}">${needsPhoto ? 'Submit Proof Photo' : 'Mark Complete'}</button></div>` : ''}
+          ${canSubmit ? `<div class="target-actions"><button class="btn btn-amber btn-sm" data-submit="${t.id}">${t.requiresPdf ? 'Submit PDF' : (needsPhoto ? 'Submit Proof Photo' : 'Mark Complete')}</button></div>` : ''}
           ${t.status==='achieved' && lastSub && lastSub.status==='approved' && lastSub.reviewRemark && lastSub.remarkUnread === true
             ? (lastSub.replyRequired === true ? ''
               : lastSub.remarkAck === true ? `<div class="target-actions"><button class="btn btn-ghost btn-sm" data-remark-ack="${escapeHtml(lastSub.id)}">Got it · Faham ✓</button></div>` : '')
@@ -8747,7 +8747,6 @@
                 Nothing happens when you tap? Turn on Camera for this app in your phone settings.
               </div>
             </div>
-            ${pdfPickerHtml('t-' + targetId)}
             <textarea id="note-${targetId}" placeholder="Optional note" rows="2" style="width:100%;padding:9px 11px;border:1.5px solid var(--line);border-radius:8px;font-family:'Inter',sans-serif;font-size:13.5px;margin-bottom:8px;"></textarea>
             <button class="btn btn-primary btn-sm" id="send-${targetId}" disabled>Submit for Review</button>
             <div id="submsg-${targetId}" style="margin-top:6px;font-size:12px;"></div>
