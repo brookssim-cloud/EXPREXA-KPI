@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-07c';
+  const APP_BUILD = '2026-12-07d';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -7264,8 +7264,11 @@
         reviewedBy: (CURRENT_ADMIN && CURRENT_ADMIN.name) || 'admin' });
     });
   }
-  function drawExtraReview(listEl, claims, workerMap, onChange){
-    const rows = claims.slice().sort((a,b) => String(a.submittedAt||'').localeCompare(String(b.submittedAt||'')));
+  function drawExtraReview(listEl, claims, workerMap, onChange, who){
+    who = who || {};
+    const admOf = c => who.ownerAdminOf ? who.ownerAdminOf(c.workerId) : '';
+    const mayAct = c => !who.canAct || who.canAct(admOf(c));
+    const rows = claims.slice().sort((a,b) => (mayAct(b) - mayAct(a)) || String(a.submittedAt||'').localeCompare(String(b.submittedAt||'')));
     if(!rows.length){ listEl.innerHTML = `<div class="card"><div class="empty">No extra-work claims waiting.</div></div>`; return; }
     listEl.innerHTML = rows.map(c => {
       const w = workerMap[c.workerId];
@@ -7274,17 +7277,17 @@
         <div class="sub-top">
           <div><div class="sub-title">Extra work · ${escapeHtml(extraLabel(c))}</div>
           <div class="sub-meta">${escapeHtml(w ? w.name : (c.workerName || '—'))} &middot; happened ${escapeHtml(c.activityDate || '—')}
-            &middot; sent ${escapeHtml(new Date(c.submittedAt).toLocaleString())}</div></div>
+            &middot; sent ${escapeHtml(new Date(c.submittedAt).toLocaleString())}${admOf(c) && who.ownerTag ? ' &middot; ' + who.ownerTag(admOf(c)) : ''}</div></div>
           <div class="target-pts">+${extraPoints(c)} pts</div>
         </div>
         <div class="sub-photo-slot" data-xw-photo="${escapeHtml(c.id)}" style="margin-top:10px;font-size:11.5px;color:var(--muted);">Loading photo…</div>
         ${c.note ? `<div class="sub-note">${escapeHtml(c.note)}</div>` : ''}
         <div class="help" style="margin-top:6px;">Points only — approving or rejecting does not change this person's score.</div>
-        <input type="text" class="rv-remark" id="xw-remark-${escapeHtml(c.id)}" placeholder="Remark for the worker — required if you reject" style="width:100%;margin-top:10px;padding:9px 11px;border:1.5px solid var(--line);border-radius:8px;font-size:12.5px;box-sizing:border-box;">
+        ${mayAct(c) ? `<input type="text" class="rv-remark" id="xw-remark-${escapeHtml(c.id)}" placeholder="Remark for the worker — required if you reject" style="width:100%;margin-top:10px;padding:9px 11px;border:1.5px solid var(--line);border-radius:8px;font-size:12.5px;box-sizing:border-box;">
         <div class="sub-actions">
           <button class="btn btn-green btn-sm" data-xw-approve="${escapeHtml(c.id)}">Approve</button>
           <button class="btn btn-red btn-sm" data-xw-reject="${escapeHtml(c.id)}">Reject</button>
-        </div>
+        </div>` : (who.viewOnly ? who.viewOnly(admOf(c)) : '')}
       </div>`; }).join('');
     listEl.querySelectorAll('[data-xw-photo]').forEach(async slot => {
       const photo = await getExtraPhoto(slot.dataset.xwPhoto);
@@ -13171,13 +13174,36 @@
       return ADMIN_ACCOUNTS.some(a => a.id === id) ? id : '';
     };
     const meId = (CURRENT_ADMIN && CURRENT_ADMIN.id) || '';
+    // Extra work, challenger tasks and problem solver belong to the admin the
+    // worker's head sits under (the "Under admin" on the task tree; a head's
+    // own work goes by their own). Only that admin, or the owner, can approve
+    // them; every other admin can look but not act. Nobody set = anyone.
+    const ownerAdminOf = wid => {
+      const w = workerMap[wid]; if(!w) return '';
+      const h = w.isHead ? w : (w.reportsTo ? workerMap[w.reportsTo] : null);
+      const id = h && h.overseenBy;
+      return ADMIN_ACCOUNTS.some(a => a.id === id) ? id : '';
+    };
+    const canAct = adm => !adm || adm === meId || !!(CURRENT_ADMIN && CURRENT_ADMIN.isOwner);
+    const ownerTag = adm => {
+      if(!adm) return '';
+      const nm = escapeHtml(adminNameById(adm) || 'another admin');
+      return adm === meId ? `<span style="color:var(--green);font-weight:700;">For you</span>`
+        : `<span style="color:var(--amber-dark);font-weight:700;">For ${nm}</span>`;
+    };
+    const viewOnly = adm => `<div class="help" style="margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--paper);border:1px dashed var(--line);">
+      👁 View only — this is for <b>${escapeHtml(adminNameById(adm) || 'another admin')}</b> to approve.</div>`;
+    const mineFirst = (a, b) => (ownerAdminOf(b.workerId) === meId) - (ownerAdminOf(a.workerId) === meId);
     // Challenger tasks and after-hours help get a queue of their own rather
     // than being folded into "nobody assigned". The per-worker admin routing
     // is deliberately NOT consulted for them: that field means "who approves
     // this person while they have no head", which is a different question
     // from who signs off discretionary work.
-    const questSubs = allPending.filter(s => isChallengerEntry(s, targetMap[s.targetId]));
-    const ahSubs    = allPending.filter(s => isAfterHoursEntry(s, targetMap[s.targetId]));
+    const questSubs = allPending.filter(s => isChallengerEntry(s, targetMap[s.targetId])).sort(mineFirst);
+    const ahSubs    = allPending.filter(s => isAfterHoursEntry(s, targetMap[s.targetId])).sort(mineFirst);
+    const xwSorted  = extraClaims.slice().sort(mineFirst);
+    const yours = list => list.filter(x => ownerAdminOf(x.workerId) === meId && meId).length;
+    const yoursTxt = list => { const n = yours(list); return n ? ` · ${n} yours` : ''; };
     const adminOnlyIds = new Set(questSubs.concat(ahSubs).map(s => s.id));
     const headless = allPending.filter(s => !headOf(s) && !adminOnlyIds.has(s.id));
     const mine     = headless.filter(s => approverOf(s) === meId && meId);
@@ -13203,11 +13229,11 @@
     // own comes first, then the pile nobody owns, then other people's.
     const scopes = []
       .concat(extraClaims.length ? [{ key:'extra', subs: [], extra: true,
-        label: `Extra work claims — admin only (${extraClaims.length})` }] : [])
+        label: `Extra work claims — admin only (${extraClaims.length}${yoursTxt(extraClaims)})` }] : [])
       .concat(questSubs.length ? [{ key:'quests', subs: questSubs,
-        label: `Challenger tasks — admin only (${questSubs.length})` }] : [])
+        label: `Challenger tasks — admin only (${questSubs.length}${yoursTxt(questSubs)})` }] : [])
       .concat(ahSubs.length ? [{ key:'afterhours', subs: ahSubs,
-        label: `Problem solver — admin only (${ahSubs.length})` }] : [])
+        label: `Problem solver — admin only (${ahSubs.length}${yoursTxt(ahSubs)})` }] : [])
       .concat(mine.length ? [{ key:'mine', subs: mine,
         label: `Only mine — routed to you (${mine.length})` }] : [])
       .concat(nobodys.length ? [{ key:'nobody', subs: nobodys,
@@ -13256,13 +13282,13 @@
       if(chosen.extra){
         let left = extraClaims.length;
         document.getElementById('rv-count').textContent = `${left} awaiting review`;
-        drawExtraReview(document.getElementById('rv-list'), extraClaims, workerMap, () => {
+        drawExtraReview(document.getElementById('rv-list'), xwSorted, workerMap, () => {
           left = Math.max(0, left - 1);
           document.getElementById('rv-count').textContent = `${left} awaiting review`;
           updateReviewDot();
           // Queue cleared: move on to the next one that still has work in it.
           if(left === 0) renderReview();
-        });
+        }, { ownerAdminOf, canAct, ownerTag, viewOnly });
         return;
       }
 
@@ -13299,10 +13325,14 @@
           : s.photo
             ? ` &middot; <span style="color:var(--amber-dark);" title="This phone did not report when the photo was taken, so it could not be checked.">photo time not reported</span>`
             : '';
+        // Whose call this is among the admins: discretionary work by the
+        // worker's admin, a headless task by the admin it is routed to.
+        const adm = adminOnlyIds.has(s.id) ? ownerAdminOf(s.workerId) : (!headOf(s) ? approverOf(s) : '');
+        const act = canAct(adm);
         const whoLine = `${w?escapeHtml(w.name):'—'} &middot; ${
           new Date(s.submittedAt).toLocaleString()}${head && head.isHead
             ? ` &middot; <span style="color:var(--amber-dark);">head: ${escapeHtml(head.name)}</span>`
-            : ''}${liveTag}`;
+            : ''}${adm ? ' &middot; ' + ownerTag(adm) : ''}${liveTag}`;
         // A whole day rather than one task: the jobs are listed in place of
         // a photo, and the points are the day's flat amount, not a sum.
         if(s.isDay){
@@ -13318,10 +13348,10 @@
             ? jobs.map(j => '&#10003; ' + escapeHtml(j.title)).join('<br>')
             : 'The jobs are no longer on file.'}</div>
           <input type="text" class="rv-remark" id="rv-remark-${s.id}" placeholder="Remark for the worker — required if you send it back" style="width:100%;margin-top:10px;padding:9px 11px;border:1.5px solid var(--line);border-radius:8px;font-size:12.5px;box-sizing:border-box;">
-          <div class="sub-actions">
+          ${act ? `<div class="sub-actions">
             <button class="btn btn-green btn-sm" data-approveday="${s.id}">Approve the day</button>
             <button class="btn btn-red btn-sm" data-rejectday="${s.id}">Send back</button>
-          </div>
+          </div>` : viewOnly(adm)}
         </div>`;
         }
         return `
@@ -13347,11 +13377,11 @@
             <button class="btn btn-ghost btn-sm" data-clearorphan="${s.id}" data-worker="${s.workerId}">Clear from queue</button>
           </div>
         </div>` : `
-          <input type="text" class="rv-remark" id="rv-remark-${s.id}" placeholder="Remark for the worker — required if you reject" style="width:100%;margin-top:10px;padding:9px 11px;border:1.5px solid var(--line);border-radius:8px;font-size:12.5px;box-sizing:border-box;">
+          ${act ? `<input type="text" class="rv-remark" id="rv-remark-${s.id}" placeholder="Remark for the worker — required if you reject" style="width:100%;margin-top:10px;padding:9px 11px;border:1.5px solid var(--line);border-radius:8px;font-size:12.5px;box-sizing:border-box;">
           <div class="sub-actions">
             <button class="btn btn-green btn-sm" data-approve="${s.id}" data-target="${s.targetId}">Approve</button>
             <button class="btn btn-red btn-sm" data-reject="${s.id}" data-worker="${s.workerId}">Reject</button>
-          </div>
+          </div>` : viewOnly(adm)}
         </div>`}`;
       }).join('');
       wireReviewActions(listEl);
