@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-06c';
+  const APP_BUILD = '2026-12-07b';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -6898,7 +6898,7 @@
       { id:'3h',  en:'Up to 3 hours', ms:'Sehingga 3 jam', pts:72 },
       { id:'5h',  en:'Up to 5 hours', ms:'Sehingga 5 jam', pts:144 },
       { id:'day', en:'Full day',      ms:'Sehari penuh',   pts:288 } ] },
-    { id:'standby', en:'Standby day', ms:'Hari siap sedia', opts:[
+    { id:'standby', en:'Remote monitoring (call / message)', ms:'Pantau dari jauh (panggilan / mesej)', opts:[
       { id:'3h',  en:'Up to 3 hours', ms:'Sehingga 3 jam', pts:32 },
       { id:'5h',  en:'Up to 5 hours', ms:'Sehingga 5 jam', pts:64 },
       { id:'day', en:'Full day',      ms:'Sehari penuh',   pts:96 } ] },
@@ -7101,6 +7101,77 @@
       reviewedBy: (CURRENT_ADMIN && CURRENT_ADMIN.name) || 'admin',
       ...(remark ? { remark } : {}) });
     saveDoc(K_EXTRA_KING, { date: 'stale' });   // the crown may have changed hands
+  }
+  // Taking back an approval made by mistake. The points come off with an
+  // entry of the opposite sign, dated like the original, so the balance,
+  // the level and that day's Top Earners all net to zero without rewriting
+  // the ledger; the claim itself becomes a plain rejection.
+  async function undoExtraApproval(id, reason){
+    const ref = db.collection(EXTRA_COLLECTION).doc(id);
+    const d = await ref.get();
+    if(!d.exists) throw new Error('This claim is no longer on file.');
+    const c = d.data();
+    if(c.status !== 'approved') throw new Error('This claim is not approved, so there is nothing to undo.');
+    const pts = Number(c.points) || extraPoints(c);
+    const ok = await appendLedger([{ id: 'xw-undo-' + c.id, workerId: c.workerId, type: 'earned', points: -pts,
+      note: 'Extra work approval undone — ' + extraLabel(c) + (reason ? ': ' + reason : ''),
+      date: todayStr(), at: c.submittedAt || new Date().toISOString(),
+      kind: 'extra-undo', extraId: c.id, extraDate: c.activityDate || '' }]);
+    if(ok === false) throw new Error('Could not take the points back — nothing was changed.');
+    await ref.update({ status: 'rejected', remark: reason || 'Approved by mistake', undoneAt: new Date().toISOString(),
+      undoneBy: (CURRENT_ADMIN && CURRENT_ADMIN.name) || 'admin', undonePoints: pts });
+    saveDoc(K_EXTRA_KING, { date: 'stale' });
+    adminLog('Undid an extra-work approval', (c.workerName || c.workerId) + ' · ' + extraLabel(c) + ' · -' + pts + ' pts', 'review');
+    return pts;
+  }
+  function wireExtraUndo(workers){
+    const q = document.getElementById('xw-undo-q'), box = document.getElementById('xw-undo-box');
+    if(!q || !box) return;
+    const byId = {}; workers.forEach(w => { byId[w.id] = w; });
+    let t = null;
+    const draw = async () => {
+      const term = q.value.trim().toLowerCase();
+      if(term.length < 2){ box.innerHTML = ''; return; }
+      const ids = workers.filter(w => String(w.name || '').toLowerCase().includes(term)).map(w => w.id).slice(0, 10);
+      if(!ids.length){ box.innerHTML = '<div class="empty">No worker by that name.</div>'; return; }
+      box.innerHTML = '<div class="empty">Loading…</div>';
+      const since = new Date(Date.now() - 30 * 86400000).toISOString();
+      const snaps = await Promise.all(ids.map(id => db.collection(EXTRA_COLLECTION).where('workerId', '==', id).get()));
+      const rows = [];
+      snaps.forEach(sn => sn.docs.forEach(d => { const c = d.data(); if(c.status === 'approved' && String(c.reviewedAt || c.submittedAt || '') >= since) rows.push(c); }));
+      rows.sort((a,b) => String(b.reviewedAt || '').localeCompare(String(a.reviewedAt || '')));
+      if(!rows.length){ box.innerHTML = '<div class="empty">No approved extra work in the last 30 days.</div>'; return; }
+      box.innerHTML = rows.map(c => `
+        <div style="border-top:1px solid var(--line);padding:9px 0;">
+          <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
+            <div style="min-width:0;">
+              <div style="font-weight:600;font-size:13px;">${escapeHtml((byId[c.workerId] || {}).name || c.workerName || '—')} · ${escapeHtml(extraLabel(c))}</div>
+              <div style="font-size:11.5px;color:var(--muted);">${escapeHtml(c.activityDate || '')} · ${escapeHtml(c.note || '')}</div>
+              <div style="font-size:11.5px;color:var(--green);font-weight:600;">Approved · +${Number(c.points) || extraPoints(c)} pts${c.reviewedBy ? ' · by ' + escapeHtml(c.reviewedBy) : ''}</div>
+            </div>
+            <button class="btn btn-ghost btn-sm" data-xw-undo="${escapeHtml(c.id)}" style="width:auto;white-space:nowrap;">Undo approval</button>
+          </div>
+          <div id="xw-undo-f-${escapeHtml(c.id)}"></div>
+        </div>`).join('');
+      box.querySelectorAll('[data-xw-undo]').forEach(b => b.onclick = () => {
+        const id = b.dataset.xwUndo, host = document.getElementById('xw-undo-f-' + id);
+        host.innerHTML = `<div class="field" style="margin:8px 0;"><input type="text" id="xw-undo-r-${id}" placeholder="Reason the worker will see, e.g. Off day 5 hours is not claimable"></div>
+          <button class="btn btn-sm" id="xw-undo-go-${id}" style="background:var(--red);color:#fff;width:auto;">Take back the points</button>
+          <span id="xw-undo-m-${id}" style="font-size:12px;margin-left:8px;"></span>`;
+        document.getElementById('xw-undo-go-' + id).onclick = async function(){
+          const reason = document.getElementById('xw-undo-r-' + id).value.trim();
+          const m = document.getElementById('xw-undo-m-' + id);
+          if(!reason){ m.style.color = 'var(--red)'; m.textContent = 'Write the reason first.'; return; }
+          this.disabled = true; this.textContent = 'Undoing…';
+          try{
+            const pts = await undoExtraApproval(id, reason);
+            m.style.color = 'var(--green)'; m.textContent = 'Done — ' + pts + ' pts taken back.';
+            setTimeout(draw, 1200);
+          }catch(e){ this.disabled = false; this.textContent = 'Take back the points'; m.style.color = 'var(--red)'; m.textContent = e.message; }
+        };
+      });
+    };
+    q.oninput = () => { clearTimeout(t); t = setTimeout(draw, 300); };
   }
   async function rejectExtraClaim(id, remark){
     const ref = db.collection(EXTRA_COLLECTION).doc(id);
@@ -11643,6 +11714,12 @@
       </div>
 
       <div class="card">
+        <div class="eyebrow" style="margin-bottom:6px;">Extra work approved by mistake?</div>
+        <div class="help">Undo an approved extra-work claim from the last 30 days. Its points are taken back off the worker, and the claim shows as <b>Not approved</b> on their page with your reason. The King of Extra Work and Top Earners follow.</div>
+        <div class="field" style="margin-bottom:8px;"><input type="text" id="xw-undo-q" placeholder="Type a worker's name…"></div>
+        <div id="xw-undo-box"></div>
+      </div>
+      <div class="card">
         <div class="eyebrow" style="margin-bottom:6px;">Task failed by mistake?</div>
         <div class="help">If a submission never went through and the deadline passed before anyone noticed, bring the task back. The fail record is cleared and the task reopens with a fresh deadline — a daily until 5am tomorrow morning, a weekly by Sunday, a challenger task for another 24 hours. Points are not touched.</div>
         <button class="btn btn-ghost btn-block" id="r-revive-load">Show failed tasks</button>
@@ -15545,6 +15622,7 @@
   // "Task failed by mistake?" and "Give someone a one-off task". They live
   // on the Targets tab, just above By worker; the markup is drawn there.
   function wireTaskRescue(){
+    getWorkers().then(wireExtraUndo).catch(() => {});
     document.getElementById('r-oneoff-add').onclick = async function(){
       const msg = document.getElementById('r-oneoff-msg');
       const workerId = document.getElementById('r-oneoff-worker').value;
@@ -15859,7 +15937,7 @@
       const w = workerMap[l.workerId];
       return `<div class="ledger-row"><div><div class="ledger-note">${escapeHtml(l.note)} ${filterId==='all'&&w?'&middot; <strong>'+escapeHtml(w.name)+'</strong>':''}</div>
         <div class="ledger-date">${l.date}</div></div>
-        <div class="ledger-pts ${l.type==='earned'?'pts-earn':'pts-redeem'}">${l.type==='earned'?'+':'-'}${l.points}</div></div>`;
+        <div class="ledger-pts ${l.type==='earned' && l.points >= 0?'pts-earn':'pts-redeem'}">${l.type==='earned' && l.points >= 0?'+':'-'}${Math.abs(l.points)}</div></div>`;
     }).join('') + `</div>` + pagerHtml(page, sorted.length);
     wirePager(listEl, page, sorted.length, p => drawLedgerList(filterId, workers, p));
   }
