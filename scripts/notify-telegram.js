@@ -78,14 +78,7 @@ function challengerSection(quests, nameById, day) {
     .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
   if (!made.length) return '🎯 *Challenger tasks created*\nNone yesterday.';
   return [`🎯 *Challenger tasks created* — ${made.length}`,
-    ...made.map(q => {
-      const who = q.assignedDirectly
-        ? `assigned to ${people(Number(q.capacity) || 0)}`
-        : (q.roles || []).concat((q.workerIds || []).map(id => nameById[id] || '')).filter(Boolean).length
-          ? `open to ${(q.roles || []).concat((q.workerIds || []).map(id => nameById[id] || '')).filter(Boolean).join(', ')}`
-          : 'open to everyone';
-      return `• ${q.title || 'Untitled'} - ${Number(q.points) || 0} pts (${who})`;
-    })].join('\n');
+    ...made.map(q => `• ${q.title || 'Untitled'} - ${Number(q.points) || 0} pts`)].join('\n');
 }
 
 // ---- 3. Pending reviews (no longer sent in the digest; kept for reference) ----
