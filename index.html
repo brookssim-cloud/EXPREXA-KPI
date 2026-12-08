@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-08h';
+  const APP_BUILD = '2026-12-08i';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -15599,6 +15599,7 @@
     catch(e){ return { daily:false, weekly:false, challenger:false }; }
   }
   function scoreExcludeSet(v){ try{ localStorage.setItem('perf_score_exclude', JSON.stringify(v)); }catch(e){} }
+  let _scoreSearch = '';
   async function renderScores(){
     const el = document.getElementById('view-scores');
     el.innerHTML = `<div class="empty">Calculating…</div>`;
@@ -15645,6 +15646,9 @@
           ? 'Showing the score on finished work only. Workers still see their full score — this view is for checking.'
           : 'Tick to see the score on finished work only, without tasks that are not due yet.'}</div>
       </div>
+      ${rows.length ? `<input id="sc-search" type="search" placeholder="Search by name" value="${escapeHtml(_scoreSearch)}" autocomplete="off"
+          style="width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid var(--line);border-radius:10px;font-size:14px;margin-bottom:10px;background:#fff;">
+        <div id="sc-none" class="card" style="display:none;"><div class="empty">No one by that name.</div></div>` : ''}
       ${rows.length === 0
         ? `<div class="card"><div class="empty">No activity in this period yet.</div></div>`
         : rows.map((x,i)=>{
@@ -15659,7 +15663,7 @@
                 <span style="font-size:10px;color:var(--muted);width:34px;text-align:right;">${partPct(val)}</span>
               </div>`;
             return `
-            <div class="card" style="margin-bottom:10px;">
+            <div class="card sc-card" data-name="${escapeHtml(String(x.w.name||'').toLowerCase())}" style="margin-bottom:10px;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
                 <div>
                   <div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:14.5px;">${i+1}. ${escapeHtml(x.w.name)}</div>
@@ -15694,6 +15698,16 @@
     // Only the full score is published; a checking view with open work left
     // out must not change what workers see.
     if(!anyExcluded && (rows.length || scorePeriod === 'season')) publishScoreRanks(rows, scorePeriod);
+    // Name search: hides the other cards, keeping everyone's rank number.
+    const scSearch = document.getElementById('sc-search');
+    const applyScoreSearch = () => {
+      const q = (scSearch ? scSearch.value : '').trim().toLowerCase();
+      _scoreSearch = scSearch ? scSearch.value : '';
+      let shown = 0;
+      el.querySelectorAll('.sc-card').forEach(c => { const hit = !q || c.dataset.name.includes(q); c.style.display = hit ? '' : 'none'; if(hit) shown++; });
+      const none = document.getElementById('sc-none'); if(none) none.style.display = shown ? 'none' : '';
+    };
+    if(scSearch){ scSearch.oninput = applyScoreSearch; applyScoreSearch(); }
     el.querySelectorAll('.sc-ex').forEach(cb => {
       cb.onchange = () => {
         const next = {};
