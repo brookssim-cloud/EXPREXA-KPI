@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-08c';
+  const APP_BUILD = '2026-12-08e';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -9518,6 +9518,10 @@
     healWeeklyTwins();
     publishBuildIfNewer();
     upgradeSubStatsOnce();
+    // The TV was showing the wall when the page reloaded for a new version:
+    // put it straight back.
+    try{ if(sessionStorage.getItem('perf_wall_open') === '1' && !document.getElementById('wall-display'))
+      setTimeout(() => { if(!document.getElementById('wall-display')) openWallDisplay(); }, 400); }catch(e){}
     // Signing out is now a tap on your own name rather than a separate
     // word, which is how the forwarding board does it — so it asks first.
     const soEl = document.getElementById('admin-signout');
@@ -10142,46 +10146,40 @@
   // framing lines are always spoken in English by an English (UK, male where
   // the machine has one) voice; the reminder itself is read in whichever
   // language it is written in.
-  const WALL_GREETING = 'Hello the Avengers.';
+  // Three kinds of announcement, three lines each, every one opening with
+  // "Hello the Avengers". One is picked at random, never the same one twice
+  // in a row. The reminder itself is on the screen and is not read out.
   const WALL_LINES = {
-    en: {
-      fresh: ['A new reminder is on the screen.', 'I have something new for the team.', 'Fresh orders have arrived. Please check the screen.',
-              'May I have your attention. A new reminder.', 'An incoming request for the team.', 'A new item needs your attention.'],
-      soon:  ['A gentle reminder.', 'Just a quick reminder.', 'Pardon the interruption. A reminder.', 'A small matter still open.'],
-      late:  ['This one is still waiting, {h} now.', 'A gentle reminder. Still open after {h}.', 'Pardon me. This has been pending for {h}.',
-              'I must insist. {h} and still not done.', 'Still outstanding, {h} on the clock.'],
-      who:   ['For {n}.', 'Assigned to {n}.', 'This one is for {n}.', '{n}, this is yours.'],
-      all:   ['This is for everyone.', 'All hands, please.', 'For the whole team.'],
-      bye:   ['Thank you.', 'That is all for now.', 'Carry on.', 'Much appreciated.', "Let's get it done."]
-    },
-    ms: {
-      fresh: ['Ada tugasan baru masuk.', 'Saya ada perkara baru untuk pasukan.', 'Arahan baru telah tiba.',
-              'Perhatian semua. Peringatan baru.', 'Satu permintaan baru untuk pasukan.'],
-      soon:  ['Peringatan ringkas.', 'Sekadar mengingatkan.', 'Maaf mengganggu. Satu peringatan.'],
-      late:  ['Perkara ini masih menunggu, sudah {h}.', 'Peringatan. Masih belum selesai selepas {h}.', 'Maaf. Ini sudah tertunggak {h}.',
-              'Saya terpaksa mengingatkan lagi. {h} dan masih belum siap.'],
-      who:   ['Untuk {n}.', 'Diberikan kepada {n}.', '{n}, ini tugasan anda.'],
-      all:   ['Untuk semua.', 'Semua orang, sila ambil perhatian.', 'Untuk seluruh pasukan.'],
-      bye:   ['Terima kasih.', 'Itu sahaja buat masa ini.', 'Teruskan.', 'Jom siapkan.']
-    }
+    fresh: [
+      'Hello the Avengers. A new reminder has arrived. Please check the screen.',
+      'Hello the Avengers. I have a new task for the team. The details are on the screen.',
+      'Hello the Avengers. Your attention, please. A new reminder is up.'
+    ],
+    hourly: [
+      'Hello the Avengers. This reminder is still waiting. {h}',
+      'Hello the Avengers. A gentle nudge. This task is still not done. {h}',
+      'Hello the Avengers. Pardon the interruption. This one remains outstanding. {h}'
+    ],
+    cleared: [
+      'Hello the Avengers. Task completed. Well done.',
+      'Hello the Avengers. That one is cleared. Excellent work.',
+      'Hello the Avengers. Reminder done and dusted. Thank you.'
+    ]
   };
   const _wallLast = {};
-  function wallPick(lang, key){
-    const list = WALL_LINES[lang][key];
-    const k = lang + ':' + key;
+  function wallPick(key){
+    const list = WALL_LINES[key];
     let i = Math.floor(Math.random() * list.length);
-    if(list.length > 1 && i === _wallLast[k]) i = (i + 1 + Math.floor(Math.random() * (list.length - 1))) % list.length;
-    _wallLast[k] = i;
+    if(list.length > 1 && i === _wallLast[key]) i = (i + 1 + Math.floor(Math.random() * (list.length - 1))) % list.length;
+    _wallLast[key] = i;
     return list[i];
   }
-  // Only the greeting and one short line are spoken; the reminder itself is
-  // on the screen, not read out.
   function wallScript(kind, text, names, hours){
-    const head = kind === 'still' && !(hours >= 1) ? wallPick('en', 'soon')
-      : kind === 'still' ? wallPick('en', 'late').replace('{h}', hours + (hours === 1 ? ' hour' : ' hours'))
-      : wallPick('en', 'fresh');
-    const lines = [[WALL_GREETING, 'en'], [head, 'en'], [wallPick('en', 'bye'), 'en']];
-    return { lang: 'en', lines, parts: lines.map(x => x[0]) };
+    const line = kind === 'done' ? wallPick('cleared')
+      : kind === 'still' ? wallPick('hourly').replace('{h}', hours >= 1 ? 'It has been ' + hours + (hours === 1 ? ' hour.' : ' hours.') : '').trim()
+      : wallPick('fresh');
+    const parts = line.split(/(?<=[.!?])\s+/).filter(Boolean);
+    return { lang: 'en', lines: parts.map(x => [x, 'en']), parts };
   }
   // A British male voice where the machine has one, for the butler manner.
   function wallButlerVoice(){
@@ -10217,6 +10215,17 @@
   // every few seconds against the daily quota.
   function openWallDisplay(){
     if(document.getElementById('wall-display')) return;
+    // The tap that opened the wall is the tap browsers want before they
+    // allow sound, so use it now: no second "turn sound on" tap.
+    const unlockSound = () => {
+      try{ if(window.speechSynthesis && window.SpeechSynthesisUtterance)
+        window.speechSynthesis.speak(new window.SpeechSynthesisUtterance(' ')); }catch(e){}
+      return enableAudio();
+    };
+    const firstUnlock = unlockSound();
+    // Remembered for this tab, so a reload for a new version comes straight
+    // back to the wall instead of leaving the TV on the admin page.
+    try{ sessionStorage.setItem('perf_wall_open', '1'); }catch(e){}
     let unsub = null, clockTimer = null, pageTimer = null, takeoverTimer = null;
     let items = [], pageStart = 0, nextStart = 0, firstPaint = true;
     const seen = new Set();          // ids already announced, so a redraw is silent
@@ -10288,21 +10297,29 @@
     const dotsEl  = el.querySelector('#wd-dots');
     const soundEl = el.querySelector('#wd-sound');
 
+    // Sound on: the button goes away. Still off (the wall came back by
+    // itself after a reload, with nobody touching the screen): any tap, click
+    // or remote-control button anywhere turns it on, not only this button.
     const refreshSoundBtn = () => {
-      if(audioReady()){
-        soundEl.textContent = 'Sound on';
-        soundEl.style.background = 'transparent';
-        soundEl.style.color = '#5d6879';
-        soundEl.style.fontWeight = '500';
+      soundEl.style.display = audioReady() ? 'none' : '';
+      if(!audioReady()) soundEl.textContent = 'Sound off \u00b7 press any button';
+    };
+    const anyPress = async () => {
+      if(audioReady()) return;
+      const ok = await unlockSound();
+      refreshSoundBtn();
+      if(ok){
+        stopListening();
+        try{ if(!document.fullscreenElement && el.requestFullscreen) el.requestFullscreen().catch(()=>{}); }catch(e){}
       }
     };
+    const PRESS_EVENTS = ['pointerdown', 'keydown', 'touchstart'];
+    const stopListening = () => PRESS_EVENTS.forEach(ev => window.removeEventListener(ev, anyPress, true));
+    PRESS_EVENTS.forEach(ev => window.addEventListener(ev, anyPress, true));
+    firstUnlock.then(ok => { refreshSoundBtn(); if(ok) stopListening(); });
     refreshSoundBtn();
     soundEl.onclick = async () => {
-      // The same tap unlocks the speech voice: browsers keep it silent
-      // until somebody has touched the page, exactly like the chime.
-      try{ if(window.speechSynthesis && window.SpeechSynthesisUtterance)
-        window.speechSynthesis.speak(new window.SpeechSynthesisUtterance(' ')); }catch(e){}
-      if(await enableAudio()){ refreshSoundBtn(); playFanfare(); }
+      if(await unlockSound()){ refreshSoundBtn(); playFanfare(); }
       else soundEl.textContent = 'This screen cannot play sound';
     };
     // Read aloud on or off, remembered on this screen. Shows the voice in
@@ -10429,10 +10446,10 @@
       const fit = over.querySelector('.wd-over-fit');
       if(fit) fitToScreen(fit, over, 35);
       if(kind === 'done') playParty(); else playFanfare();
-      // Read it out once the chime has finished, so the two don't talk over
-      // each other. Cleared ones only get the cheer.
+      // The voice line once the chime has finished, so the two don't talk
+      // over each other.
       clearTimeout(speakTimer);
-      if(kind !== 'done' && audioReady())
+      if(audioReady())
         speakTimer = setTimeout(() => { window.__WALL_SAID = wallSpeak(kind, text, names, hours); },
           SOUND_SECONDS * 1000 + 300);
       takeoverTimer = setTimeout(() => { over.remove(); paint(); }, 9000);
@@ -10551,6 +10568,8 @@
       clearTimeout(speakTimer);
       try{ window.speechSynthesis && window.speechSynthesis.cancel(); }catch(e){}
       window.removeEventListener('keydown', onKey);
+      stopListening();
+      try{ sessionStorage.removeItem('perf_wall_open'); }catch(e){}
       try{ if(wakeLock) wakeLock.release(); }catch(e){}
       try{ if(document.fullscreenElement) document.exitFullscreen(); }catch(e){}
       el.remove();
