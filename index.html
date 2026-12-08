@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-08a';
+  const APP_BUILD = '2026-12-08c';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -10135,40 +10135,80 @@
     }catch(e){}
     return null;
   }
-  // What gets said. Split into sentences because some voices stop partway
-  // through a long utterance.
+  // What gets said, in the manner of a calm British butler-style assistant.
+  // Every announcement opens with "Hello the Avengers", then picks its lines
+  // at random from small sets, never the same line twice in a row, so the
+  // office does not hear one recording over and over. The greeting and the
+  // framing lines are always spoken in English by an English (UK, male where
+  // the machine has one) voice; the reminder itself is read in whichever
+  // language it is written in.
+  const WALL_GREETING = 'Hello the Avengers.';
+  const WALL_LINES = {
+    en: {
+      fresh: ['A new reminder is on the screen.', 'I have something new for the team.', 'Fresh orders have arrived. Please check the screen.',
+              'May I have your attention. A new reminder.', 'An incoming request for the team.', 'A new item needs your attention.'],
+      soon:  ['A gentle reminder.', 'Just a quick reminder.', 'Pardon the interruption. A reminder.', 'A small matter still open.'],
+      late:  ['This one is still waiting, {h} now.', 'A gentle reminder. Still open after {h}.', 'Pardon me. This has been pending for {h}.',
+              'I must insist. {h} and still not done.', 'Still outstanding, {h} on the clock.'],
+      who:   ['For {n}.', 'Assigned to {n}.', 'This one is for {n}.', '{n}, this is yours.'],
+      all:   ['This is for everyone.', 'All hands, please.', 'For the whole team.'],
+      bye:   ['Thank you.', 'That is all for now.', 'Carry on.', 'Much appreciated.', "Let's get it done."]
+    },
+    ms: {
+      fresh: ['Ada tugasan baru masuk.', 'Saya ada perkara baru untuk pasukan.', 'Arahan baru telah tiba.',
+              'Perhatian semua. Peringatan baru.', 'Satu permintaan baru untuk pasukan.'],
+      soon:  ['Peringatan ringkas.', 'Sekadar mengingatkan.', 'Maaf mengganggu. Satu peringatan.'],
+      late:  ['Perkara ini masih menunggu, sudah {h}.', 'Peringatan. Masih belum selesai selepas {h}.', 'Maaf. Ini sudah tertunggak {h}.',
+              'Saya terpaksa mengingatkan lagi. {h} dan masih belum siap.'],
+      who:   ['Untuk {n}.', 'Diberikan kepada {n}.', '{n}, ini tugasan anda.'],
+      all:   ['Untuk semua.', 'Semua orang, sila ambil perhatian.', 'Untuk seluruh pasukan.'],
+      bye:   ['Terima kasih.', 'Itu sahaja buat masa ini.', 'Teruskan.', 'Jom siapkan.']
+    }
+  };
+  const _wallLast = {};
+  function wallPick(lang, key){
+    const list = WALL_LINES[lang][key];
+    const k = lang + ':' + key;
+    let i = Math.floor(Math.random() * list.length);
+    if(list.length > 1 && i === _wallLast[k]) i = (i + 1 + Math.floor(Math.random() * (list.length - 1))) % list.length;
+    _wallLast[k] = i;
+    return list[i];
+  }
+  // Only the greeting and one short line are spoken; the reminder itself is
+  // on the screen, not read out.
   function wallScript(kind, text, names, hours){
-    const lang = wallLangOf(text);
-    const ms = lang === 'ms';
-    const who = names && names.length
-      ? (ms ? 'Untuk ' : 'For ') + names.map(wallSpeakName).join(', ') + '.'
-      : (ms ? 'Untuk semua.' : 'For everyone.');
-    const head = kind === 'still' && !(hours >= 1)
-      ? (ms ? 'Peringatan.' : 'Reminder.')
-      : kind === 'still'
-      ? (ms ? 'Peringatan. Masih belum selesai, ' + hours + ' jam.'
-            : 'Reminder. Still not done after ' + hours + (hours === 1 ? ' hour.' : ' hours.'))
-      : (ms ? 'Peringatan baru.' : 'New reminder.');
-    let body = wallSpeakable(text, lang);
-    if(body && !/[.!?]$/.test(body)) body += '.';   // a pause before the names
-    const parts = [head].concat(body.split(/(?<=[.!?])\s+/).filter(Boolean)).concat([who]);
-    return { lang, parts };
+    const head = kind === 'still' && !(hours >= 1) ? wallPick('en', 'soon')
+      : kind === 'still' ? wallPick('en', 'late').replace('{h}', hours + (hours === 1 ? ' hour' : ' hours'))
+      : wallPick('en', 'fresh');
+    const lines = [[WALL_GREETING, 'en'], [head, 'en'], [wallPick('en', 'bye'), 'en']];
+    return { lang: 'en', lines, parts: lines.map(x => x[0]) };
+  }
+  // A British male voice where the machine has one, for the butler manner.
+  function wallButlerVoice(){
+    try{
+      const vs = (window.speechSynthesis && window.speechSynthesis.getVoices()) || [];
+      const gb = vs.filter(v => /^en[-_]GB/i.test(v.lang || ''));
+      const male = /daniel|arthur|george|ryan|oliver|thomas|james|brian|male|guy|uk english male/i;
+      return gb.find(v => male.test(v.name) && /natural|online|google/i.test(v.name))
+        || gb.find(v => male.test(v.name)) || gb[0] || wallVoiceFor('en');
+    }catch(e){ return wallVoiceFor('en'); }
   }
   function wallSpeak(kind, text, names, hours){
     if(!wallSpeakOn()) return null;
     const synth = window.speechSynthesis;
     if(!synth || typeof window.SpeechSynthesisUtterance !== 'function') return null;
-    const { lang, parts } = wallScript(kind, text, names, hours);
-    const voice = wallVoiceFor(lang);
+    const { lang, lines, parts } = wallScript(kind, text, names, hours);
+    const butler = wallButlerVoice(), local = wallVoiceFor(lang);
     try{ synth.cancel(); }catch(e){}
-    parts.forEach(p => {
+    lines.forEach(([p, l]) => {
+      const voice = l === 'en' ? butler : local;
       const u = new window.SpeechSynthesisUtterance(p);
-      u.lang = voice ? voice.lang : (lang === 'ms' ? 'ms-MY' : 'en-GB');
+      u.lang = voice ? voice.lang : (l === 'ms' ? 'ms-MY' : 'en-GB');
       if(voice) try{ u.voice = voice; }catch(e){}
-      u.rate = 0.95;
+      u.rate = 0.93; u.pitch = l === 'en' ? 0.9 : 1;
       synth.speak(u);
     });
-    return { lang, voice: voice ? voice.name : null, parts };
+    return { lang, voice: (lang === 'ms' ? local : butler) ? (lang === 'ms' ? local : butler).name : null, parts };
   }
 
   // The office screen. Same shape as the forwarding board: fills the screen,
