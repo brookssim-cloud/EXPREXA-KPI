@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-09b';
+  const APP_BUILD = '2026-12-09e';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -7049,29 +7049,47 @@
   const EXTRA_COLLECTION = 'perf_extra_work';
   const EXTRA_PHOTOS = 'perf_extra_photos';
   const EXTRA_DAILY_CAP = 2;
-  const EXTRA_MAX_DAYS_BACK = 30;
+  // Claims are for today or yesterday only, while the work is fresh and easy to check.
+  const EXTRA_MAX_DAYS_BACK = 1;
   const EXTRA_KINDS = [
-    { id:'cover', en:'Cover a colleague', ms:'Ganti rakan sekerja', opts:[
+    { id:'cover', en:'Cover a colleague', ms:'Ganti rakan sekerja',
+      hint:"On your own working day, you do a colleague's job because they are absent (MC, leave, emergency).",
+      hintMs:'Pada hari kerja anda, anda buat kerja rakan yang tidak hadir (MC, cuti, kecemasan).', opts:[
       { id:'3h',  en:'Up to 3 hours', ms:'Sehingga 3 jam', pts:48 },
       { id:'5h',  en:'Up to 5 hours', ms:'Sehingga 5 jam', pts:96 },
       { id:'day', en:'Full day',      ms:'Sehari penuh',   pts:192 } ] },
     { id:'coverx', en:'Cover on an off-day or public holiday',
-      ms:'Ganti pada hari rehat atau cuti umum', opts:[
+      ms:'Ganti pada hari rehat atau cuti umum',
+      hint:'You come in on your rest day or a public holiday to cover someone.',
+      hintMs:'Anda datang bekerja pada hari rehat atau cuti umum untuk mengganti seseorang.', opts:[
       { id:'3h',  en:'Up to 3 hours', ms:'Sehingga 3 jam', pts:72 },
       { id:'5h',  en:'Up to 5 hours', ms:'Sehingga 5 jam', pts:144 },
       { id:'day', en:'Full day',      ms:'Sehari penuh',   pts:288 } ] },
-    { id:'standby', en:'Remote monitoring (call / message)', ms:'Pantau dari jauh (panggilan / mesej)', opts:[
+    { id:'standby', en:'Remote monitoring (call / message)', ms:'Pantau dari jauh (panggilan / mesej)',
+      hint:'You are off duty but follow up or handle work by phone or message, e.g. a late shipment.',
+      hintMs:'Anda tidak bertugas tetapi mengurus kerja melalui panggilan atau mesej, cth. penghantaran lewat.', opts:[
       { id:'3h',  en:'Up to 3 hours', ms:'Sehingga 3 jam', pts:32 },
       { id:'5h',  en:'Up to 5 hours', ms:'Sehingga 5 jam', pts:64 },
       { id:'day', en:'Full day',      ms:'Sehari penuh',   pts:96 } ] },
     // Graded by how long and how hard the job was. The ids stay as they were
     // so earlier claims keep their points.
-    { id:'oneoff', en:'One-off job & overtime', ms:'Kerja sekali sahaja & lebih masa', opts:[
-      { id:'1h',  en:'Up to 1 hour — simple job',       ms:'Sehingga 1 jam — kerja mudah',         pts:5 },
-      { id:'3h',  en:'Up to 3 hours — non-technical',   ms:'Sehingga 3 jam — bukan teknikal',      pts:25 },
-      { id:'5h',  en:'Up to 5 hours — technical',       ms:'Sehingga 5 jam — teknikal',            pts:50 },
-      { id:'day', en:'Full day — multi-task',           ms:'Sehari penuh — pelbagai tugas',      pts:100 } ] },
-    { id:'train', en:'Train a colleague', ms:'Melatih rakan sekerja', opts:[
+    { id:'oneoff', en:'One-off job & overtime', ms:'Kerja sekali sahaja & lebih masa',
+      hint:'A job outside your normal work, done once, or staying back after your shift. If the time and the type of job point to different levels, pick the lower one.',
+      hintMs:'Kerja di luar tugas biasa, sekali sahaja, atau lebih masa selepas syif. Jika masa dan jenis kerja berbeza tahap, pilih yang lebih rendah.', opts:[
+      { id:'1h',  en:'Up to 1 hour — simple job',       ms:'Sehingga 1 jam — kerja mudah',         pts:5,
+        hint:'e.g. moving a few items, a quick errand', hintMs:'cth. mengalih beberapa barang, urusan ringkas' },
+      { id:'3h',  en:'Up to 3 hours — non-technical',   ms:'Sehingga 3 jam — bukan teknikal',      pts:25,
+        hint:'e.g. loading, packing, cleaning, transit, delivery, scanner, forklift, report',
+        hintMs:'cth. memunggah, membungkus, membersih, transit, penghantaran, scanner, forklift, laporan' },
+      { id:'5h',  en:'Up to 5 hours — technical',       ms:'Sehingga 5 jam — teknikal',            pts:50,
+        hint:'e.g. repair, data entry, maintenance, installation',
+        hintMs:'cth. pembaikan, kemasukan data, penyelenggaraan, pemasangan' },
+      { id:'day', en:'Full day — multi-task',           ms:'Sehari penuh — pelbagai tugas',      pts:100,
+        hint:'Several jobs together, or a big job over most of a day',
+        hintMs:'Beberapa kerja serentak, atau kerja besar hampir sehari' } ] },
+    { id:'train', en:'Train a colleague', ms:'Melatih rakan sekerja',
+      hint:'You teach a new or moved colleague their job, on top of your own. Claim once, when the training ends.',
+      hintMs:'Anda mengajar rakan baru atau yang bertukar tugas, sambil membuat kerja sendiri. Tuntut sekali apabila latihan tamat.', opts:[
       { id:'1w',  en:'Up to 1 week',  ms:'Sehingga 1 minggu', pts:100 },
       { id:'2w',  en:'Up to 2 weeks', ms:'Sehingga 2 minggu', pts:200 } ] },
   ];
@@ -7187,11 +7205,16 @@
       const drawOpts = () => {
         const k = extraKind(kind);
         document.getElementById('xw-opts-wrap').style.display = k ? '' : 'none';
-        document.getElementById('xw-opts').innerHTML = k ? k.opts.map(o => `
+        // What the category covers, then each option with, once picked, the
+        // kind of job it means (from the Extra Work Guideline).
+        const guide = (en, ms) => `<div style="font-size:12px;line-height:1.45;background:#EFF6FF;border:1px solid #BFDBFE;border-radius:9px;padding:7px 10px;color:#1E3A8A;">
+            ${escapeHtml(en)}<div style="color:#0f766e;margin-top:2px;">${escapeHtml(ms)}</div></div>`;
+        document.getElementById('xw-opts').innerHTML = k ? (k.hint ? guide(k.hint, k.hintMs || '') : '') + k.opts.map(o => `
           <button type="button" class="btn btn-sm ${o.id === opt ? 'btn-primary' : 'btn-ghost'} xw-opt" data-opt="${o.id}"
-            style="display:flex;justify-content:space-between;align-items:center;">
-            <span style="text-align:left;">${escapeHtml(o.en)} · <span style="font-weight:400;">${escapeHtml(o.ms)}</span></span>
-            <b>${o.pts} pts</b></button>`).join('') : '';
+            style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
+            <span style="text-align:left;">${escapeHtml(o.en)} · <span style="font-weight:400;">${escapeHtml(o.ms)}</span>
+              ${o.hint ? `<span style="display:block;font-weight:400;font-size:11.5px;line-height:1.4;margin-top:4px;opacity:.85;">${escapeHtml(o.hint)}<br><i>${escapeHtml(o.hintMs || '')}</i></span>` : ''}</span>
+            <b style="white-space:nowrap;">${o.pts} pts</b></button>`).join('') : '';
         formHost.querySelectorAll('.xw-opt').forEach(b => b.onclick = () => { opt = b.dataset.opt; drawOpts(); });
       };
       formHost.querySelectorAll('.xw-kind').forEach(b => b.onclick = () => {
@@ -7223,8 +7246,8 @@
         const note = document.getElementById('xw-note').value.trim().slice(0, 400);
         if(!kind) return fail('Pick what you did.', 'Pilih apa yang anda buat.');
         if(!opt) return fail('Pick how long it took.', 'Pilih berapa lama.');
-        if(!date || date > today || date < minDate) return fail(`Pick the date it happened, within the last ${EXTRA_MAX_DAYS_BACK} days.`,
-          `Pilih tarikh ia berlaku, dalam tempoh ${EXTRA_MAX_DAYS_BACK} hari lepas.`);
+        if(!date || date > today || date < minDate) return fail(`Extra work can only be claimed for today or yesterday.`,
+          `Kerja tambahan hanya boleh dituntut untuk hari ini atau semalam.`);
         if(note.length < 3) return fail('Say briefly what you did.', 'Terangkan secara ringkas apa yang anda buat.');
         if(!compressed && !pdfFile) return fail('Attach a photo or a PDF as proof.', 'Lampirkan gambar atau PDF sebagai bukti.');
         sendEl.disabled = true; sendEl.textContent = 'Sending… · Menghantar…';
