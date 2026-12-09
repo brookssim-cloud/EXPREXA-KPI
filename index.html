@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-09e';
+  const APP_BUILD = '2026-12-09f';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -7074,13 +7074,13 @@
     // Graded by how long and how hard the job was. The ids stay as they were
     // so earlier claims keep their points.
     { id:'oneoff', en:'One-off job & overtime', ms:'Kerja sekali sahaja & lebih masa',
-      hint:'A job outside your normal work, done once, or staying back after your shift. If the time and the type of job point to different levels, pick the lower one.',
-      hintMs:'Kerja di luar tugas biasa, sekali sahaja, atau lebih masa selepas syif. Jika masa dan jenis kerja berbeza tahap, pilih yang lebih rendah.', opts:[
-      { id:'1h',  en:'Up to 1 hour — simple job',       ms:'Sehingga 1 jam — kerja mudah',         pts:5,
+      hint:'A job outside your normal work, done once, or staying back after your shift. Overtime is claimed only as Up to 3 hours (25 pts). If the time and the type of job point to different levels, pick the lower one.',
+      hintMs:'Kerja di luar tugas biasa, sekali sahaja, atau lebih masa selepas syif. Lebih masa hanya dituntut sebagai Sehingga 3 jam (25 mata). Jika masa dan jenis kerja berbeza tahap, pilih yang lebih rendah.', opts:[
+      { id:'1h',  en:'Simple job',                      ms:'Kerja mudah',                          pts:5,
         hint:'e.g. moving a few items, a quick errand', hintMs:'cth. mengalih beberapa barang, urusan ringkas' },
       { id:'3h',  en:'Up to 3 hours — non-technical',   ms:'Sehingga 3 jam — bukan teknikal',      pts:25,
-        hint:'e.g. loading, packing, cleaning, transit, delivery, scanner, forklift, report',
-        hintMs:'cth. memunggah, membungkus, membersih, transit, penghantaran, scanner, forklift, laporan' },
+        hint:'e.g. loading, packing, cleaning, transit, delivery, scanner, forklift, report. Overtime after your shift is claimed here only.',
+        hintMs:'cth. memunggah, membungkus, membersih, transit, penghantaran, scanner, forklift, laporan. Lebih masa selepas syif hanya dituntut di sini.' },
       { id:'5h',  en:'Up to 5 hours — technical',       ms:'Sehingga 5 jam — teknikal',            pts:50,
         hint:'e.g. repair, data entry, maintenance, installation',
         hintMs:'cth. pembaikan, kemasukan data, penyelenggaraan, pemasangan' },
