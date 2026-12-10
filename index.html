@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-10c';
+  const APP_BUILD = '2026-12-10d';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -1485,6 +1485,12 @@
   function isSubHead(w){ return !!(w && w.isSubHead && !w.isHead && !w.disabled); }
   // Leaderboard group: heads, sub heads and everyone else rank separately.
   function lbGroupOf(w){ return w && w.isHead ? 'heads' : isSubHead(w) ? 'subheads' : 'workers'; }
+  const LB_GROUPS = ['workers', 'subheads', 'heads'];
+  const LB_GROUP_LABEL = { workers:'Workers · Pekerja', subheads:'Sub heads', heads:'Heads · Ketua' };
+  // A banner's figures for one group, or the old all-in-one figures from
+  // before banners were split.
+  function pickGroup(v, group){ return (v && v.groups && group && v.groups[group]) || (v && !v.groups ? v : null); }
+  function groupTag(group){ return group ? ` <span style="opacity:.75;">· ${LB_GROUP_LABEL[group] || ''}</span>` : ''; }
   function canReview(w){ return !!(w && !w.disabled && (w.isHead || isSubHead(w))); }
   function reviewerIdFor(sub, target, workerById){
     const named = target && target.reviewerId;
@@ -4072,13 +4078,13 @@
   async function getDayTop(){
     const yday = workYesterday();
     const hit = cacheGet(K_DAY_TOP);
-    if(hit && hit.date === yday && hit.v === 4) return hit;
+    if(hit && hit.date === yday && hit.v === 5) return hit;
     try{
       const doc = await db.collection('appdata').doc(K_DAY_TOP).get();
       const v = doc.exists ? doc.data().value : null;
       // v:4 = counted by submission time on the 5am work day, with the top
       // three. Anything older is worked out again.
-      if(v && v.date === yday && v.v === 4 && !(v.top && v.top.length && await dayTopWiped())){ cachePut(K_DAY_TOP, v); return v; }
+      if(v && v.date === yday && v.v === 5 && !(v.hasAny && await dayTopWiped())){ cachePut(K_DAY_TOP, v); return v; }
       const m = yday.slice(0, 7);
       const live = await getListStrict(K_LEDGER);
       const past = m === monthNow() ? [] : await getListStrict(ledgerDocFor(m));
@@ -4090,21 +4096,26 @@
         if(l.type !== 'earned' || earnedDay(l) !== yday || !active.has(l.workerId)) return;
         sum[l.workerId] = (sum[l.workerId] || 0) + (Number(l.points) || 0);
       });
-      const best = Math.max(0, ...Object.values(sum));
-      const top = best > 0 ? Object.keys(sum).filter(id => sum[id] === best)
-        .map(id => ({ workerId: id, name: active.get(id).name || '', points: best })) : [];
-      // Places 1 to 3. Equal points share a place (two on 200 are both 1st,
-      // the next is 3rd), so a tie can put more than three names on it.
-      const ranked = Object.keys(sum).filter(id => sum[id] > 0)
-        .sort((a, b) => sum[b] - sum[a] || String(active.get(a).name).localeCompare(String(active.get(b).name)));
-      // Every place is worked out from the one before it, so the places are
-      // kept for everyone ranked, not only the three shown.
-      const places = [], podium = [];
-      ranked.forEach((id, i) => {
-        places[i] = i && sum[id] === sum[ranked[i-1]] ? places[i-1] : i + 1;
-        if(places[i] <= 3) podium.push({ workerId: id, name: active.get(id).name || '', points: sum[id], place: places[i] });
-      });
-      const out = { v: 4, date: yday, top, podium, builtAt: new Date().toISOString() };
+      // Worked out separately for workers, sub heads and heads, so each
+      // group sees its own top three.
+      const podiumOf = (ids) => {
+        const best = Math.max(0, ...ids.map(id => sum[id]));
+        const top = best > 0 ? ids.filter(id => sum[id] === best)
+          .map(id => ({ workerId: id, name: active.get(id).name || '', points: best })) : [];
+        // Places 1 to 3. Equal points share a place (two on 200 are both 1st,
+        // the next is 3rd), so a tie can put more than three names on it.
+        const ranked = ids.filter(id => sum[id] > 0)
+          .sort((a, b) => sum[b] - sum[a] || String(active.get(a).name).localeCompare(String(active.get(b).name)));
+        const places = [], podium = [];
+        ranked.forEach((id, i) => {
+          places[i] = i && sum[id] === sum[ranked[i-1]] ? places[i-1] : i + 1;
+          if(places[i] <= 3) podium.push({ workerId: id, name: active.get(id).name || '', points: sum[id], place: places[i] });
+        });
+        return { top, podium };
+      };
+      const groups = {};
+      LB_GROUPS.forEach(g => { groups[g] = podiumOf(Object.keys(sum).filter(id => lbGroupOf(active.get(id)) === g)); });
+      const out = { v: 5, date: yday, groups, hasAny: Object.keys(sum).some(id => sum[id] > 0), builtAt: new Date().toISOString() };
       try{ await saveDoc(K_DAY_TOP, out); }catch(e){ cachePut(K_DAY_TOP, out); }
       return out;
     }catch(e){
@@ -4112,8 +4123,10 @@
       return null;
     }
   }
-  function dayTopHtml(dt, meId){
+  function dayTopHtml(dtAll, meId, group){
+    const dt = pickGroup(dtAll, group);
     if(!dt || !dt.top || !dt.top.length) return '';
+    dt.date = dtAll.date;
     const rows = (dt.podium && dt.podium.length) ? dt.podium
       : dt.top.map(t => Object.assign({ place: 1 }, t));
     const medal = ['🥇','🥈','🥉'];
@@ -4124,7 +4137,7 @@
         <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:8px;">
           <div>
             <div style="font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#9A6B12;">
-              Yesterday's top earners &middot; ${d}</div>
+              Yesterday's top earners &middot; ${d}${groupTag(group)}</div>
             <div style="font-size:10.5px;color:#9A6B12;">Mata tertinggi semalam</div>
           </div>
           <div style="font-size:22px;line-height:1;">🏆</div>
@@ -4172,28 +4185,34 @@
     try{
       const d = await db.collection('appdata').doc(K_EXTRA_KING).get();
       const v = d.exists ? d.data().value : null;
-      if(v && v.date === todayStr() && v.v === 2) return v;
+      if(v && v.date === todayStr() && v.v === 3) return v;
       const tot = await getExtraTotals();
       const workers = await getWorkers();
       const active = new Map(workers.map(w => [w.id, w]));
-      const rows = Object.entries(tot).filter(([id, o]) => active.has(id) && o.pts > 0);
-      const best = rows.reduce((m, [, o]) => Math.max(m, o.pts), 0);
-      const king = best > 0 ? rows.filter(([, o]) => o.pts === best)
-        .map(([id, o]) => ({ workerId: id, name: active.get(id).name || '', points: o.pts, claims: o.n })) : [];
-      const servants = servantsOf(rows.map(([id, o]) => ({ workerId: id, name: active.get(id).name || '', points: o.pts, claims: o.n })), r => r.points);
-      const out = { v: 2, date: todayStr(), king, servants, builtAt: new Date().toISOString() };
+      const allRows = Object.entries(tot).filter(([id, o]) => active.has(id) && o.pts > 0);
+      const groups = {};
+      LB_GROUPS.forEach(g => {
+        const rows = allRows.filter(([id]) => lbGroupOf(active.get(id)) === g);
+        const best = rows.reduce((m, [, o]) => Math.max(m, o.pts), 0);
+        const king = best > 0 ? rows.filter(([, o]) => o.pts === best)
+          .map(([id, o]) => ({ workerId: id, name: active.get(id).name || '', points: o.pts, claims: o.n })) : [];
+        const servants = servantsOf(rows.map(([id, o]) => ({ workerId: id, name: active.get(id).name || '', points: o.pts, claims: o.n })), r => r.points);
+        groups[g] = { king, servants };
+      });
+      const out = { v: 3, date: todayStr(), groups, builtAt: new Date().toISOString() };
       saveDoc(K_EXTRA_KING, out);
       return out;
     }catch(e){ console.error('King of extra work:', e); return null; }
   }
-  function extraKingHtml(k, meId){
+  function extraKingHtml(kAll, meId, group){
+    const k = pickGroup(kAll, group);
     if(!k || !k.king || !k.king.length) return '';
     const mine = meId && k.king.some(x => x.workerId === meId);
     return `<div style="margin-top:10px;padding:11px 14px;border-radius:12px;display:flex;align-items:center;gap:12px;
         background:linear-gradient(135deg,#EEF2FF,#E0E7FF);border:1.5px solid #818CF8;">
       <div style="font-size:30px;line-height:1;">💪</div>
       <div style="flex:1;min-width:0;">
-        <div style="font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#4338CA;">King of Extra Work · this season</div>
+        <div style="font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#4338CA;">King of Extra Work · this season${groupTag(group)}</div>
         <div style="font-size:10.5px;color:#4338CA;">Raja kerja tambahan musim ini</div>
         ${k.king.map(x => `<div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:16px;color:var(--ink);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
           ${escapeHtml(x.name)}${meId && x.workerId === meId ? ' <span style="font-size:11px;color:#4338CA;">(you · anda)</span>' : ''}</div>`).join('')}
@@ -4206,12 +4225,12 @@
       </div>
     </div>`;
   }
-  async function fillExtraKing(elId, meId){
+  async function fillExtraKing(elId, meId, group){
     const el = document.getElementById(elId);
     if(!el) return;
     const k = await getExtraKing();
     const now = document.getElementById(elId);
-    if(now) now.innerHTML = extraKingHtml(k, meId);
+    if(now) now.innerHTML = extraKingHtml(k, meId, group || 'workers');
   }
 
   // ---- Honours: Perfect Streak, Problem Solver of the Month, Best Team ----
@@ -4286,12 +4305,17 @@
         const o = by[l.workerId] || (by[l.workerId] = { n: 0, pts: 0 });
         o.n++; o.pts += Number(l.points) || 0;
       });
-      const best = Object.values(by).reduce((m, o) => Math.max(m, o.n), 0);
-      const top = best > 0 ? Object.keys(by).filter(id => by[id].n === best)
-        .map(id => ({ workerId: id, name: active.get(id).name || '', count: by[id].n, points: by[id].pts }))
-        .sort((a, b) => a.name.localeCompare(b.name)) : [];
-      const servants = best > 0 ? servantsOf(Object.keys(by).map(id => ({ workerId: id, name: active.get(id).name || '', count: by[id].n, points: by[id].pts })), r => r.count) : [];
-      return { month: monthNow(), top, servants };
+      const groups = {};
+      LB_GROUPS.forEach(g => {
+        const ids = Object.keys(by).filter(id => lbGroupOf(active.get(id)) === g);
+        const best = ids.reduce((m, id) => Math.max(m, by[id].n), 0);
+        const top = best > 0 ? ids.filter(id => by[id].n === best)
+          .map(id => ({ workerId: id, name: active.get(id).name || '', count: by[id].n, points: by[id].pts }))
+          .sort((a, b) => a.name.localeCompare(b.name)) : [];
+        const servants = best > 0 ? servantsOf(ids.map(id => ({ workerId: id, name: active.get(id).name || '', count: by[id].n, points: by[id].pts })), r => r.count) : [];
+        groups[g] = { month: monthNow(), top, servants };
+      });
+      return { month: monthNow(), groups };
     }catch(e){ console.error('Problem solver of the month:', e); return null; }
   }
   // King of EXPREXA (best team). Each head's team, the head included, is
@@ -4394,7 +4418,7 @@
       const mine = meId && ps.top.some(x => x.workerId === meId);
       const mName = new Date(ps.month + '-15T12:00:00Z').toLocaleDateString('en-GB', { month:'long', timeZone:'UTC' });
       html += honourCard({ icon:'🧠', bg:['#ECFDF5','#D1FAE5'], border:'#34D399', ink:'#047857',
-        title:'King of Problem Solver · ' + mName, sub:'Raja penyelesai masalah bulan ini',
+        title:'King of Problem Solver · ' + mName + (ps._group ? ' · ' + (LB_GROUP_LABEL[ps._group] || '') : ''), sub:'Raja penyelesai masalah bulan ini',
         names: ps.top.map(x => ({ name: x.name, mine: meId && x.workerId === meId })),
         cheer: mine ? "That's you! 🧠 Itu anda!" : '',
         extra: servantsHtml(ps.servants, '#047857', meId, x => x.count + ' solved'),
@@ -4425,9 +4449,14 @@
     }
     return html;
   }
-  async function fillHonours(elId, meId){
+  async function fillHonours(elId, meId, group){
     if(!document.getElementById(elId)) return;
-    const [ps, teams, mi, st] = await Promise.all([getProblemTop(), getTeamRanks(), getMostImproved(), getStreakTop()]);
+    const [psAll, teams, miAll, st] = await Promise.all([getProblemTop(), getTeamRanks(), getMostImproved(), getStreakTop()]);
+    // Top streak and best team stay for everyone; problem solver and most
+    // improved are per group.
+    const g = group || 'workers';
+    const ps = pickGroup(psAll, g), mi = pickGroup(miAll, g);
+    if(ps) ps._group = g; if(mi) mi._group = g;
     const el = document.getElementById(elId);
     if(el){
       el.innerHTML = honoursHtml(st, ps, teams, meId, mi);
@@ -4596,10 +4625,10 @@
     };
   }
 
-  async function fillDayTop(elId, meId){
+  async function fillDayTop(elId, meId, group){
     const dt = await getDayTop();
     const el = document.getElementById(elId);
-    if(el) el.innerHTML = dayTopHtml(dt, meId);
+    if(el) el.innerHTML = dayTopHtml(dt, meId, group || 'workers');
   }
 
   async function reviveFail(fail, questHours){
@@ -8915,9 +8944,9 @@
     }
 
     wireBuildTag();
-    fillDayTop('wp-daytop', worker.id);
-    fillExtraKing('wp-xking', worker.id);
-    fillHonours('wp-honours', worker.id);
+    fillDayTop('wp-daytop', worker.id, lbGroupOf(worker));
+    fillExtraKing('wp-xking', worker.id, lbGroupOf(worker));
+    fillHonours('wp-honours', worker.id, lbGroupOf(worker));
     fillMyStreak('wp-streak', worker.id);
     // If nobody has refreshed the scores yet this morning, this phone does it
     // in the background; the new score shows on the next open.
@@ -11247,7 +11276,12 @@
       opt.onclick = ()=> renderLeaderboard(opt.dataset.period, group);
     });
     document.querySelectorAll('#lb-group-toggle [data-group]').forEach(opt=>{
-      opt.onclick = ()=> renderLeaderboard(period, opt.dataset.group);
+      opt.onclick = ()=> {
+        // The banners above follow the group picked here.
+        const g = opt.dataset.group;
+        fillDayTop('admin-daytop', null, g); fillExtraKing('admin-xking', null, g); fillHonours('admin-honours', null, g);
+        renderLeaderboard(period, g);
+      };
     });
     if(top20.length===0){
       document.getElementById('lb-list').innerHTML = `<div class="card"><div class="empty">Nobody in this group yet.</div></div>`;
@@ -15680,9 +15714,13 @@
         const rise = Math.round((b - a) * 10) / 10;
         if(rise >= 1) rows.push({ workerId: id, name: w.name || '', from: a, to: b, rise });
       });
-      const best = rows.reduce((m, r) => Math.max(m, r.rise), 0);
-      const top = rows.filter(r => r.rise === best).sort((x, y) => x.name.localeCompare(y.name));
-      return { since: base, top };
+      const groups = {};
+      LB_GROUPS.forEach(g => {
+        const rs = rows.filter(r => lbGroupOf(active.get(r.workerId)) === g);
+        const best = rs.reduce((m, r) => Math.max(m, r.rise), 0);
+        groups[g] = { since: base, top: rs.filter(r => r.rise === best).sort((x, y) => x.name.localeCompare(y.name)) };
+      });
+      return { since: base, groups };
     }catch(e){ console.error('Most improved:', e); return null; }
   }
   async function getScoreRanks(){
