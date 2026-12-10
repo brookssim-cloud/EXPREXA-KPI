@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-10d';
+  const APP_BUILD = '2026-12-10e';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -7139,6 +7139,22 @@
   // The points are looked up again from the kind and option rather than
   // trusted from the claim, so a claim can never pay more than the table.
   function extraPoints(c){ const o = extraOpt(c.kind, c.opt); return o ? o.pts : 0; }
+  // "6:00pm – 9:30pm (3h 30m)" for a claim that has its times.
+  function fmt12(hm){ const [h, m] = String(hm).split(':').map(Number); if(isNaN(h)) return hm || '';
+    return ((h % 12) || 12) + ':' + String(m || 0).padStart(2, '0') + (h < 12 ? 'am' : 'pm'); }
+  function extraMinutes(from, to){
+    const a = String(from || '').split(':').map(Number), b = String(to || '').split(':').map(Number);
+    if(a.length < 2 || b.length < 2 || a.some(isNaN) || b.some(isNaN)) return null;
+    let d = (b[0] * 60 + b[1]) - (a[0] * 60 + a[1]);
+    if(d <= 0) d += 24 * 60;   // past midnight, e.g. 10pm – 2am
+    return d;
+  }
+  function durText(min){ const h = Math.floor(min / 60), m = min % 60; return (h ? h + 'h' : '') + (h && m ? ' ' : '') + (m ? m + 'm' : '') || '0m'; }
+  function extraTimeText(c){
+    if(!c || !c.timeFrom || !c.timeTo) return '';
+    const min = extraMinutes(c.timeFrom, c.timeTo);
+    return fmt12(c.timeFrom) + ' – ' + fmt12(c.timeTo) + (min ? ' (' + durText(min) + ')' : '');
+  }
   function extraLabel(c){
     const k = extraKind(c.kind), o = extraOpt(c.kind, c.opt);
     return (k ? k.en : 'Extra work') + (o ? ' — ' + o.en.toLowerCase() : '');
@@ -7202,7 +7218,7 @@
         <div style="padding:9px 0;border-top:1px solid var(--line);">
           <div style="font-size:13px;font-weight:600;">${escapeHtml(extraLabel(c))}</div>
           <div class="help" style="margin-top:1px;">${escapeHtml(extraLabelMs(c))}</div>
-          <div class="help" style="margin-top:2px;">${escapeHtml(c.activityDate || '')}${c.note ? ' · ' + escapeHtml(c.note) : ''}</div>
+          <div class="help" style="margin-top:2px;">${escapeHtml(c.activityDate || '')}${extraTimeText(c) ? ' · ' + escapeHtml(extraTimeText(c)) : ''}${c.note ? ' · ' + escapeHtml(c.note) : ''}</div>
           <div style="margin-top:4px;font-size:12px;">${statusOf(c)}</div>
         </div>`).join('') + `</div>` : ''}`;
 
@@ -7228,6 +7244,13 @@
           </div>
           <div class="field"><label>Date it happened · Tarikh ia berlaku</label>
             <input type="date" id="xw-date" value="${today}" min="${minDate}" max="${today}"></div>
+          <div class="field"><label>Time · Masa (from – till · dari – hingga)</label>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <input type="time" id="xw-from" style="flex:1;min-width:0;">
+              <span style="color:var(--muted);">to</span>
+              <input type="time" id="xw-to" style="flex:1;min-width:0;">
+            </div>
+            <div id="xw-dur" style="font-size:12px;color:var(--muted);margin-top:4px;"></div></div>
           <div class="field"><label>Details · Butiran</label>
             <textarea id="xw-note" rows="4" maxlength="400"
               placeholder="e.g. Covered Aina at the counter / cth. Ganti Aina di kaunter"></textarea>
@@ -7281,14 +7304,23 @@
           const th = document.getElementById('xw-thumb'); th.src = compressed; th.style.display = 'block';
         }catch(e){ compressed = null; fail('Could not read that image — try another.', 'Tidak dapat membaca gambar itu — cuba yang lain.'); }
       };
+      const fromEl = document.getElementById('xw-from'), toEl = document.getElementById('xw-to'), durEl = document.getElementById('xw-dur');
+      const showDur = () => {
+        const min = extraMinutes(fromEl.value, toEl.value);
+        durEl.textContent = min ? 'Total: ' + durText(min) + (min > 0 && toEl.value <= fromEl.value ? ' (past midnight · melepasi tengah malam)' : '') : '';
+      };
+      fromEl.oninput = showDur; toEl.oninput = showDur;
       const sendEl = document.getElementById('xw-send');
       sendEl.onclick = async () => {
         const date = document.getElementById('xw-date').value;
+        const timeFrom = fromEl.value, timeTo = toEl.value;
         const note = document.getElementById('xw-note').value.trim().slice(0, 400);
         if(!kind) return fail('Pick what you did.', 'Pilih apa yang anda buat.');
         if(!opt) return fail('Pick how long it took.', 'Pilih berapa lama.');
         if(!date || date > today || date < minDate) return fail(`Extra work can only be claimed for today or yesterday.`,
           `Kerja tambahan hanya boleh dituntut untuk hari ini atau semalam.`);
+        if(!timeFrom || !timeTo) return fail('Fill in the time: from what time till what time.', 'Isi masa: dari pukul berapa hingga pukul berapa.');
+        if(timeFrom === timeTo) return fail('The start and end time are the same.', 'Masa mula dan tamat adalah sama.');
         if(note.length < 3) return fail('Say briefly what you did.', 'Terangkan secara ringkas apa yang anda buat.');
         if(!compressed && !pdfFile) return fail('Attach a photo or a PDF as proof.', 'Lampirkan gambar atau PDF sebagai bukti.');
         sendEl.disabled = true; sendEl.textContent = 'Sending… · Menghantar…';
@@ -7307,6 +7339,7 @@
           if(compressed) await db.collection(EXTRA_PHOTOS).doc(claimId).set({ photo: compressed, at: new Date().toISOString() });
           const claim = { id: claimId, workerId: worker.id, workerName: worker.name || '',
             kind, opt, points: extraPoints({ kind, opt }), activityDate: date, note,
+            timeFrom, timeTo, minutes: extraMinutes(timeFrom, timeTo),
             hasPhoto: !!compressed, status: 'pending', submittedAt: new Date().toISOString() };
           if(pdfUp) claim.file = pdfUp;
           await db.collection(EXTRA_COLLECTION).doc(claimId).set(claim);
@@ -7383,7 +7416,7 @@
           <div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start;">
             <div style="min-width:0;">
               <div style="font-weight:600;font-size:13px;">${escapeHtml((byId[c.workerId] || {}).name || c.workerName || '—')} · ${escapeHtml(extraLabel(c))}</div>
-              <div style="font-size:11.5px;color:var(--muted);">${escapeHtml(c.activityDate || '')} · ${escapeHtml(c.note || '')}</div>
+              <div style="font-size:11.5px;color:var(--muted);">${escapeHtml(c.activityDate || '')}${extraTimeText(c) ? ' · ' + escapeHtml(extraTimeText(c)) : ''} · ${escapeHtml(c.note || '')}</div>
               <div style="font-size:11.5px;color:var(--green);font-weight:600;">Approved · +${Number(c.points) || extraPoints(c)} pts${c.reviewedBy ? ' · by ' + escapeHtml(c.reviewedBy) : ''}</div>
             </div>
             <button class="btn btn-ghost btn-sm" data-xw-undo="${escapeHtml(c.id)}" style="width:auto;white-space:nowrap;">Undo approval</button>
@@ -7513,7 +7546,7 @@
       <div class="sub-card" data-xw-card="${escapeHtml(c.id)}">
         <div class="sub-top">
           <div><div class="sub-title">Extra work · ${escapeHtml(extraLabel(c))}</div>
-          <div class="sub-meta">${escapeHtml(w ? w.name : (c.workerName || '—'))} &middot; happened ${escapeHtml(c.activityDate || '—')}
+          <div class="sub-meta">${escapeHtml(w ? w.name : (c.workerName || '—'))} &middot; happened ${escapeHtml(c.activityDate || '—')}${extraTimeText(c) ? ` &middot; <b style="color:var(--ink);">🕒 ${escapeHtml(extraTimeText(c))}</b>` : ''}
             &middot; sent ${escapeHtml(new Date(c.submittedAt).toLocaleString())}${admOf(c) && who.ownerTag ? ' &middot; ' + who.ownerTag(admOf(c)) : ''}</div></div>
           <div class="target-pts">+${extraPoints(c)} pts</div>
         </div>
