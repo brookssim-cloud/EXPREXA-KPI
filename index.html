@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-10e';
+  const APP_BUILD = '2026-12-10f';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -2651,7 +2651,9 @@
       if((changes.status === 'approved' || changes.status === 'rejected')
          && changes.reviewedBy === undefined){
         changes = Object.assign({}, changes, {
-          reviewedBy: currentAdminName() || (REVIEWING_HEAD && REVIEWING_HEAD.name) || '' });
+          reviewedBy: currentAdminName() || (REVIEWING_HEAD && REVIEWING_HEAD.name) || '',
+          // Which head or sub head did it, so their Remarks list can find it.
+          reviewedById: (!currentAdminName() && REVIEWING_HEAD && REVIEWING_HEAD.id) || null });
         adminLog(changes.status === 'approved' ? 'Approved a submission' : 'Rejected a submission',
           changes.reviewRemark || '', 'review');
       }
@@ -8383,7 +8385,7 @@
           </div>
           <div style="display:flex;flex-direction:column;gap:6px;align-items:stretch;">
             <button class="btn btn-amber btn-sm" id="wp-view-team" style="white-space:nowrap;">Review${myTeamPendingCount>0 ? ` (${myTeamPendingCount})` : ''}</button>
-            ${myTeam.length > 0 ? `<button class="btn btn-ghost btn-sm" id="wp-view-remarks" style="white-space:nowrap;">💬 Remarks<span id="wp-remarks-n"></span></button>` : ''}
+            ${(myTeam.length > 0 || extraIds.length > 0 || isSubHead(worker)) ? `<button class="btn btn-ghost btn-sm" id="wp-view-remarks" style="white-space:nowrap;">💬 Remarks<span id="wp-remarks-n"></span></button>` : ''}
           </div>
         </div>
       </div>` : ''}
@@ -9001,11 +9003,12 @@
       // How many on this head's team still owe a reply, filled in after the page shows.
       (async () => {
         try{
-          const ids = myTeam.map(w => w.id), chunks = [];
+          const scope = await remarkScope(worker, allWorkers);
+          const ids = scope.ids, chunks = [];
           for(let i = 0; i < ids.length; i += 30) chunks.push(ids.slice(i, i + 30));
           const snaps = await Promise.all(chunks.map(c => db.collection(SUBS_COLLECTION)
             .where('replyRequired','==',true).where('remarkUnread','==',true).where('workerId','in',c).get()));
-          const n = snaps.reduce((a, sn) => a + sn.size, 0);
+          const n = snaps.reduce((a, sn) => a + sn.docs.filter(d => scope.keep(d.data())).length, 0);
           const tag = document.getElementById('wp-remarks-n');
           if(tag && n) tag.innerHTML = ` <span style="display:inline-block;min-width:18px;padding:0 5px;border-radius:9px;background:var(--red);color:#fff;font-size:11px;line-height:18px;">${n}</span>`;
         }catch(e){ console.error('Could not count team remarks:', e); }
@@ -13583,17 +13586,36 @@
   }
   // A head's view of the same thing, for their own team only — the remarks
   // left on their team members' work, whoever left them.
+  // Whose remarks a head or sub head sees: their own team's, plus any task
+  // that is reviewed by them (a task that names them, or a worker handed to
+  // them), and anything they reviewed themselves, whoever left the remark.
+  async function remarkScope(head, workers){
+    const [targets, archive] = await Promise.all([getTargets(), getTargetArchive()]);
+    const all = targets.slice();
+    Object.values((archive && archive.byWorker) || {}).forEach(list => (list || []).forEach(t => all.push(t)));
+    const targetById = {}; all.forEach(t => { if(t && t.id) targetById[t.id] = t; });
+    const workerById = {}; workers.forEach(w => workerById[w.id] = w);
+    const team = new Set(workers.filter(w => w.reportsTo === head.id).map(w => w.id));
+    const ids = new Set(team);
+    all.forEach(t => { if(t && t.reviewerId === head.id && t.workerId) ids.add(t.workerId); });
+    workers.forEach(w => { if(w.reviewSubHeadId === head.id) ids.add(w.id); });
+    ids.delete(head.id);
+    const keep = r => team.has(r.workerId) || r.reviewedById === head.id
+      || reviewerIdFor(r, targetById[r.targetId], workerById) === head.id;
+    return { ids: [...ids], keep };
+  }
   async function renderHeadRemarks(body, head, who){
     body.innerHTML = `<div class="empty">Loading…</div>`;
     let rows = [], workers = [];
     try{
       workers = await getWorkers();
-      const ids = workers.filter(w => w.reportsTo === head.id).map(w => w.id);
+      const scope = await remarkScope(head, workers);
+      const ids = scope.ids;
       const chunks = [];
       for(let i = 0; i < ids.length; i += 30) chunks.push(ids.slice(i, i + 30));
       const snaps = await Promise.all(chunks.map(c => db.collection(SUBS_COLLECTION)
         .where('replyRequired', '==', true).where('workerId', 'in', c).get()));
-      snaps.forEach(sn => sn.docs.forEach(d => rows.push(d.data())));
+      snaps.forEach(sn => sn.docs.forEach(d => { const r = d.data(); if(scope.keep(r)) rows.push(r); }));
     }catch(e){
       body.innerHTML = `<a class="backlink" href="#" id="hrm-back">&lsaquo; Back to my dashboard</a>
         <div class="card" style="margin-top:14px;"><div class="empty">Could not load — try again.</div></div>`;
@@ -13602,8 +13624,8 @@
     }
     drawRemarks(body, rows, workers, {
       head: `<a class="backlink" href="#" id="hrm-back">&lsaquo; Back to my dashboard</a>
-        <div class="eyebrow" style="margin-top:14px;margin-bottom:6px;">My team's remarks</div>
-        <div class="help">Remarks left on your team's approved work, and what they wrote back. Daily and weekly tasks stay locked until they reply.</div>`,
+        <div class="eyebrow" style="margin-top:14px;margin-bottom:6px;">${isSubHead(head) ? 'Remarks on work you review' : "My team's remarks"}</div>
+        <div class="help">Remarks on your team's work and on any task reviewed by you, whoever left the remark (you, an admin or a sub head), and what the worker wrote back. Daily and weekly tasks stay locked until they reply.</div>`,
       filter: { worker: '', head: '' }, showHead: false, maxReplies: 20 });
     document.getElementById('hrm-back').onclick = ev => { ev.preventDefault(); renderWorkerDashboard(body, head); };
   }
