@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-09f';
+  const APP_BUILD = '2026-12-10c';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -1479,14 +1479,26 @@
   // in front of someone who knows the person. One helper, used by the head's
   // queue, the admin list and the unread dot alike, so the three cannot
   // disagree about whose job it is.
+  // A sub head is a team member who reviews only what an admin hands them:
+  // a task that names them, or a worker set to be reviewed by them. They
+  // never review their own work; that falls back to the head.
+  function isSubHead(w){ return !!(w && w.isSubHead && !w.isHead && !w.disabled); }
+  // Leaderboard group: heads, sub heads and everyone else rank separately.
+  function lbGroupOf(w){ return w && w.isHead ? 'heads' : isSubHead(w) ? 'subheads' : 'workers'; }
+  function canReview(w){ return !!(w && !w.disabled && (w.isHead || isSubHead(w))); }
   function reviewerIdFor(sub, target, workerById){
     const named = target && target.reviewerId;
     if(isAdminReview(named)) return null;
-    if(named){
+    const ownerId = (sub && sub.workerId) || (target && target.workerId);
+    if(named && named !== ownerId){
       const h = workerById ? workerById[named] : null;
-      if(h && h.isHead) return named;
+      if(h && (h.isHead || isSubHead(h))) return named;
     }
-    const w = workerById ? workerById[(sub && sub.workerId) || (target && target.workerId)] : null;
+    const w = workerById ? workerById[ownerId] : null;
+    if(w && w.reviewSubHeadId && w.reviewSubHeadId !== w.id){
+      const sh = workerById[w.reviewSubHeadId];
+      if(isSubHead(sh)) return sh.id;
+    }
     return (w && w.reportsTo) || null;
   }
   // Pending entries count against the cap as well as approved ones. If they
@@ -8246,10 +8258,11 @@
     // somebody who does not report to them at all. Those people have to be
     // asked after too, or the badge says nothing while the queue has work in
     // it — and a head who is told there is nothing waiting does not look.
-    const extraIds = worker.isHead
+    const extraIds = canReview(worker)
       ? Array.from(new Set(targets
-          .filter(t => t.reviewerId === worker.id && t.workerId)
-          .map(t => t.workerId)))
+          .filter(t => t.reviewerId === worker.id && t.workerId && t.workerId !== worker.id)
+          .map(t => t.workerId)
+          .concat(allWorkers.filter(w => w.reviewSubHeadId === worker.id && w.id !== worker.id).map(w => w.id))))
       : [];
     let myTeamPendingCount = 0;
     if(myTeam.length > 0 || extraIds.length > 0){
@@ -8298,12 +8311,12 @@
       <div id="wp-xking"></div>
       <div id="wp-honours"></div>
 
-      ${(myTeam.length > 0 || extraIds.length > 0) ? `
+      ${(myTeam.length > 0 || extraIds.length > 0 || isSubHead(worker)) ? `
       <div class="card" style="margin-top:14px;margin-bottom:0;border:1.5px solid var(--amber);background:#FFFAF0;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;">
           <div>
             <div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:14px;">👤 ${
-              myTeam.length > 0 ? `My team (${myTeam.length})` : 'To review'}</div>
+              myTeam.length > 0 ? `My team (${myTeam.length})` : isSubHead(worker) ? 'Sub head · To review' : 'To review'}</div>
             <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">${myTeamPendingCount>0 ? `${myTeamPendingCount} submission${myTeamPendingCount===1?'':'s'} waiting for your review` : 'Nothing waiting for review'}</div>
           </div>
           <div style="display:flex;flex-direction:column;gap:6px;align-items:stretch;">
@@ -8954,7 +8967,8 @@
     // this head for nobody else, so reading the whole system's queue to
     // filter it down here was all cost and no change.
     const _askIds = Array.from(new Set(myTeam.map(w => w.id).concat(
-      targets.filter(t => t.reviewerId === worker.id && t.workerId).map(t => t.workerId))));
+      targets.filter(t => t.reviewerId === worker.id && t.workerId).map(t => t.workerId),
+      allWorkers.filter(w => w.reviewSubHeadId === worker.id).map(w => w.id))));
     let pendingSubs = [];
     try{
       if(!subsMigrated){ await migrateOldSubs(); subsMigrated = true; }
@@ -8983,17 +8997,41 @@
       .filter(s => {
         const t = targetById[s.targetId];
         if(adminOnlySub(s, t)) return false;
+        if(s.workerId === worker.id) return false;
         return reviewerIdFor(s, t, workerById) === worker.id;
       })
       .sort((a,b)=> (a.submittedAt||'').localeCompare(b.submittedAt||''));
+    // A head sees what their team's sub heads have been handed, to keep an
+    // eye on it, but only the sub head can approve or reject it.
+    const bySubHeads = worker.isHead ? pendingSubs.filter(s => {
+        const t = targetById[s.targetId];
+        if(adminOnlySub(s, t)) return false;
+        const rid = reviewerIdFor(s, t, workerById), r = workerById[rid];
+        return rid && rid !== worker.id && isSubHead(r) && (r.reportsTo === worker.id || (workerById[s.workerId] || {}).reportsTo === worker.id);
+      }).sort((a,b)=> (a.submittedAt||'').localeCompare(b.submittedAt||'')) : [];
+    const subHeadView = bySubHeads.length ? `
+      <div class="eyebrow" style="margin-top:18px;margin-bottom:10px;">With your sub heads · view only (${bySubHeads.length})</div>
+      ${bySubHeads.map(s => { const t = targetById[s.targetId]; const r = workerById[reviewerIdFor(s, t, workerById)] || {};
+        return `<div class="card" style="margin-bottom:10px;opacity:.85;">
+          <div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:13.5px;">${t?escapeHtml(t.title):(s.taskTitle?escapeHtml(s.taskTitle):'(task no longer exists)')}${taskDayChip(t, s)}</div>
+          <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">${escapeHtml(nameById[s.workerId]||'Unknown')} &middot; ${new Date(s.submittedAt).toLocaleString()}${t?` &middot; +${t.points} pts`:''}</div>
+          ${lazyPhotoSlot(s, 'sub-photo') || ''}
+          ${s.note ? `<div class="sub-note" style="margin-top:8px;">${escapeHtml(s.note)}</div>` : ''}
+          <div style="margin-top:8px;font-size:11.5px;font-weight:600;color:var(--amber-dark);">👁 Waiting for sub head ${escapeHtml(r.name || '')} · view only</div>
+        </div>`; }).join('')}` : '';
 
     body.innerHTML = `
       <a class="backlink" href="#" id="hr-back">&lsaquo; Back to my dashboard</a>
-      <div class="eyebrow" style="margin-top:14px;margin-bottom:6px;">My team &middot; ${myTeam.length} member${myTeam.length===1?'':'s'}</div>
-      <div class="help">${myTeam.map(w=>escapeHtml(w.name)).join(', ') || 'Nobody assigned to you yet.'}</div>
+      ${worker.isHead ? `<div class="eyebrow" style="margin-top:14px;margin-bottom:6px;">My team &middot; ${myTeam.length} member${myTeam.length===1?'':'s'}</div>
+      <div class="help">${myTeam.map(w=>escapeHtml(w.name)).join(', ') || 'Nobody assigned to you yet.'}</div>` : `
+      <div class="eyebrow" style="margin-top:14px;margin-bottom:6px;">Sub head &middot; assigned to you</div>
+      <div class="help">${escapeHtml(allWorkers.filter(w => w.reviewSubHeadId === worker.id).map(w => w.name).join(', ')) || 'Only the tasks an admin hands to you.'}</div>`}
       <div class="eyebrow" style="margin-top:16px;margin-bottom:10px;">Awaiting your review (<span id="hr-count">${mine.length}</span>)</div>
       <div id="hr-list"></div>
+      <div id="hr-subview"></div>
     `;
+    const svEl = document.getElementById('hr-subview');
+    if(svEl && subHeadView){ svEl.innerHTML = subHeadView; fillLazyPhotos(svEl); }
     document.getElementById('hr-back').onclick = (e)=>{ e.preventDefault(); renderWorkerDashboard(body, worker); };
 
     const listEl = document.getElementById('hr-list');
@@ -9306,13 +9344,13 @@
     const ledger = totals ? null : await getLedger();
     // Default to whichever group the viewer belongs to, so a head lands on
     // the heads board and a junior lands on the workers board.
-    if(!group) group = worker.isHead ? 'heads' : 'workers';
+    if(!group) group = lbGroupOf(worker);
     const anyHeads = workers.some(w=>w.isHead);
 
     // Lifetime rank (used for rank-based badges) is scoped to the same group —
     // being "#1" should mean #1 among your peers, not across mixed groups.
     const groupWorkers = anyHeads
-      ? workers.filter(w => group==='heads' ? !!w.isHead : !w.isHead)
+      ? workers.filter(w => lbGroupOf(w) === group)
       : workers;
 
     const lIdx = totals ? null : buildLedgerIndex(ledger);
@@ -9349,6 +9387,7 @@
       ${anyHeads ? `
       <div class="toggle-group" id="wp-lb-group-toggle">
         <div class="toggle-opt${group==='workers'?' selected':''}" data-group="workers" style="${group==='workers'?'border-color:var(--ink);color:var(--ink);background:var(--paper);':''}">Workers</div>
+        ${workers.some(isSubHead) ? `<div class="toggle-opt${group==='subheads'?' selected':''}" data-group="subheads" style="${group==='subheads'?'border-color:var(--ink);color:var(--ink);background:var(--paper);':''}">Sub heads</div>` : ''}
         <div class="toggle-opt${group==='heads'?' selected':''}" data-group="heads" style="${group==='heads'?'border-color:var(--ink);color:var(--ink);background:var(--paper);':''}">Heads</div>
       </div>` : ''}
       <div class="toggle-group" id="wp-lb-period-toggle">
@@ -9380,7 +9419,7 @@
         <div class="rank-row" style="${isMe ? 'border-color:var(--amber);background:#FFFAF0;' : ''}">
           <div class="rank-medal ${medalClass}">${medalContent}</div>
           <div class="rank-info">
-            <div class="rank-name">${rowAvatar.emoji} ${escapeHtml(w.name)}${isMe ? ' <span style="color:var(--amber-dark);font-size:11px;">(you)</span>' : ''}${streakChip(streak, w.id)} <span style="color:var(--muted);font-size:10.5px;font-weight:400;">Lv.${rowAvatar.level}</span></div>
+            <div class="rank-name">${rowAvatar.emoji} ${escapeHtml(w.name)}${isMe ? ' <span style="color:var(--amber-dark);font-size:11px;">(you)</span>' : ''}${streakChip(streak, w.id)}${isSubHead(w) ? ' <span style="display:inline-block;font-size:10px;font-weight:700;color:#1d4ed8;background:#dbeafe;border:1px solid #93c5fd;border-radius:8px;padding:0 6px;vertical-align:1px;">SUB HEAD</span>' : ''} <span style="color:var(--muted);font-size:10.5px;font-weight:400;">Lv.${rowAvatar.level}</span></div>
             <div class="rank-role">${escapeHtml(w.role||'')}</div>
             ${topBadge ? `<div class="rank-badges"><span class="em" title="${escapeHtml(topBadge.label)}">${topBadge.emoji}</span></div>` : ''}
           </div>
@@ -11122,7 +11161,7 @@
     // heads have been set up yet.
     const anyHeads = allWorkers.some(w=>w.isHead);
     const workers = anyHeads
-      ? allWorkers.filter(w => group==='heads' ? !!w.isHead : !w.isHead)
+      ? allWorkers.filter(w => lbGroupOf(w) === group)
       : allWorkers;
 
     // Lifetime rank always drives badges (top3/top1), independent of whichever
@@ -11185,7 +11224,8 @@
       </div>
       ${anyHeads ? `
       <div class="toggle-group" id="lb-group-toggle">
-        <div class="toggle-opt${group==='workers'?' selected':''}" data-group="workers" style="${group==='workers'?'border-color:var(--ink);color:var(--ink);background:var(--paper);':''}">Workers (${allWorkers.filter(w=>!w.isHead).length})</div>
+        <div class="toggle-opt${group==='workers'?' selected':''}" data-group="workers" style="${group==='workers'?'border-color:var(--ink);color:var(--ink);background:var(--paper);':''}">Workers (${allWorkers.filter(w=>lbGroupOf(w)==='workers').length})</div>
+        ${allWorkers.some(isSubHead) ? `<div class="toggle-opt${group==='subheads'?' selected':''}" data-group="subheads" style="${group==='subheads'?'border-color:var(--ink);color:var(--ink);background:var(--paper);':''}">Sub heads (${allWorkers.filter(isSubHead).length})</div>` : ''}
         <div class="toggle-opt${group==='heads'?' selected':''}" data-group="heads" style="${group==='heads'?'border-color:var(--ink);color:var(--ink);background:var(--paper);':''}">Heads (${allWorkers.filter(w=>w.isHead).length})</div>
       </div>` : ''}
       <div class="toggle-group" id="lb-period-toggle">
@@ -11222,7 +11262,7 @@
         <div class="rank-row">
           <div class="rank-medal ${medalClass}">${medalContent}</div>
           <div class="rank-info">
-            <div class="rank-name">${rowAvatar.emoji} ${escapeHtml(w.name)}${streakChip(streak, w.id)} <span style="color:var(--muted);font-size:10.5px;font-weight:400;">Lv.${rowAvatar.level}</span></div>
+            <div class="rank-name">${rowAvatar.emoji} ${escapeHtml(w.name)}${streakChip(streak, w.id)}${isSubHead(w) ? ' <span style="display:inline-block;font-size:10px;font-weight:700;color:#1d4ed8;background:#dbeafe;border:1px solid #93c5fd;border-radius:8px;padding:0 6px;vertical-align:1px;">SUB HEAD</span>' : ''} <span style="color:var(--muted);font-size:10.5px;font-weight:400;">Lv.${rowAvatar.level}</span></div>
             <div class="rank-role">${escapeHtml(w.role||'')}</div>
             ${topBadge ? `<div class="rank-badges"><span class="em" title="${escapeHtml(topBadge.label)}">${topBadge.emoji}</span></div>` : ''}
           </div>
@@ -11775,12 +11815,29 @@
               <input type="checkbox" id="ew-is-head-${workerId}" ${w.isHead?'checked':''} style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
               This person is a head — can review their team's submissions
             </label>
+            <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-bottom:4px;cursor:pointer;">
+              <input type="checkbox" id="ew-is-sub-${workerId}" ${w.isSubHead && !w.isHead?'checked':''} style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
+              Sub head — helps the head; reviews only the workers or tasks you assign to them
+            </label>
+            <div class="help" style="margin-bottom:10px;">Stays a normal team member with their own tasks and score.</div>
             <div class="field" style="margin-bottom:8px;">
               <label>Reports to</label>
               <select id="ew-reports-to-${workerId}">
                 <option value="">No head assigned (admin reviews their work)</option>
                 ${allWorkers.filter(h=>h.isHead && h.id!==workerId).map(h=>`<option value="${h.id}" ${w.reportsTo===h.id?'selected':''}>${escapeHtml(h.name)}</option>`).join('')}
               </select>
+            </div>
+            <div class="field" style="margin-bottom:8px;">
+              <label>Daily &amp; weekly tasks reviewed by</label>
+              <select id="ew-subreview-${workerId}">
+                <option value="">Their head (normal)</option>
+                ${allWorkers.filter(x => isSubHead(x) && x.id !== workerId).sort((a,b)=>a.name.localeCompare(b.name))
+                  .map(x=>`<option value="${x.id}" ${w.reviewSubHeadId===x.id?'selected':''}>Sub head — ${escapeHtml(x.name)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="help" style="margin-top:-4px;margin-bottom:10px;">
+              Pick a sub head to hand this person's reviews to them. The head can still see
+              them in their queue, but only the sub head can approve or reject.
             </div>
             <div class="field" style="margin-bottom:8px;">
               <label>Approved by</label>
@@ -11828,6 +11885,8 @@
           const newIsHead = document.getElementById('ew-is-head-'+workerId).checked;
           const newReportsTo = document.getElementById('ew-reports-to-'+workerId).value || null;
           const newApprover = document.getElementById('ew-approver-'+workerId).value || null;
+          const newIsSub = !newIsHead && document.getElementById('ew-is-sub-'+workerId).checked;
+          const newSubReview = document.getElementById('ew-subreview-'+workerId).value || null;
           const newMode = selectedMode;
           const msg = document.getElementById('ew-msg-'+workerId);
           if(!newName){ msg.style.color='var(--red)'; msg.textContent='Name is required.'; return; }
@@ -11858,6 +11917,11 @@
             all[idx].employmentType = selectedEmp; all[idx].joined = newJoined;
             all[idx].isHead = newIsHead; all[idx].reportsTo = newReportsTo;
             all[idx].approverAdminId = newApprover;
+            const wasSub = !!all[idx].isSubHead;
+            all[idx].isSubHead = newIsSub;
+            all[idx].reviewSubHeadId = newSubReview && newSubReview !== workerId ? newSubReview : null;
+            // No longer a sub head: whoever was handed to them goes back to their head.
+            if(wasSub && !newIsSub) all.forEach(x => { if(x.reviewSubHeadId === workerId) x.reviewSubHeadId = null; });
             const oldMode = modeOf(all[idx]);
             all[idx].taskMode = newMode;
             adminLog('Edited a worker', newName
@@ -12113,6 +12177,8 @@
             ${ADMIN_ACCOUNTS.map(a=>`<option value="adm:${escapeHtml(a.id)}">Admin — ${escapeHtml(a.name)}${a.isOwner?' (owner)':''}</option>`).join('')}
             ${workers.filter(w=>w.isHead).sort((a,b)=>a.name.localeCompare(b.name))
               .map(h=>`<option value="${h.id}">${escapeHtml(h.name)}</option>`).join('')}
+            ${workers.filter(isSubHead).sort((a,b)=>a.name.localeCompare(b.name))
+              .map(h=>`<option value="${h.id}">Sub head — ${escapeHtml(h.name)}</option>`).join('')}
           </select>
           <div class="help" style="margin-top:4px;">Leave this alone unless one particular task
             should go to a different head from the rest of that person's work. Pick
@@ -12170,6 +12236,8 @@
             ${ADMIN_ACCOUNTS.map(a=>`<option value="adm:${escapeHtml(a.id)}">Admin — ${escapeHtml(a.name)}${a.isOwner?' (owner)':''}</option>`).join('')}
             ${workers.filter(w=>w.isHead).sort((a,b)=>a.name.localeCompare(b.name))
               .map(h=>`<option value="${h.id}">${escapeHtml(h.name)}</option>`).join('')}
+            ${workers.filter(isSubHead).sort((a,b)=>a.name.localeCompare(b.name))
+              .map(h=>`<option value="${h.id}">Sub head — ${escapeHtml(h.name)}</option>`).join('')}
           </select>
           <div class="help" style="margin-top:4px;">Leave this alone unless this weekly target
             should go to a different head from the rest of that person's work. Pick
@@ -12727,6 +12795,9 @@
                 ${workers.filter(w=>w.isHead).slice().sort((a,b)=>a.name.localeCompare(b.name))
                   .map(h=>`<option value="${h.id}" ${t.reviewerId===h.id?'selected':''}>${
                     escapeHtml(h.name)}</option>`).join('')}
+                ${workers.filter(isSubHead).slice().sort((a,b)=>a.name.localeCompare(b.name))
+                  .map(h=>`<option value="${h.id}" ${t.reviewerId===h.id?'selected':''}>Sub head — ${
+                    escapeHtml(h.name)}</option>`).join('')}
               </select>
             </div>
             <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-bottom:10px;cursor:pointer;">
@@ -12908,6 +12979,8 @@
                 ${ADMIN_ACCOUNTS.map(a=>`<option value="adm:${escapeHtml(a.id)}" ${t.reviewerId==='adm:'+a.id?'selected':''}>Admin — ${escapeHtml(a.name)}${a.isOwner?' (owner)':''}</option>`).join('')}
                 ${editWorkers.filter(w=>w.isHead).map(h=>`<option value="${h.id}" ${
                   t.reviewerId===h.id?'selected':''}>${escapeHtml(h.name)}</option>`).join('')}
+                ${editWorkers.filter(isSubHead).map(h=>`<option value="${h.id}" ${
+                  t.reviewerId===h.id?'selected':''}>Sub head — ${escapeHtml(h.name)}</option>`).join('')}
               </select>
             </div>
             <div class="help" style="font-size:11px;margin-bottom:10px;">Saving also updates today's active copies — including submissions awaiting review. Already-approved copies keep their original points. Changing who reviews it moves anything already waiting into their queue.</div>
@@ -13270,7 +13343,9 @@
       if(String(t.reviewerId || '').startsWith('adm:') && adminById.get(t.reviewerId.slice(4))) return { id: t.reviewerId, split: true };
       if(t.reviewerId === 'admin'){ const o = overseerOf(w); return { id: o ? 'adm:' + o : 'admin', split: !!w.reportsTo }; }
       const named = t.reviewerId && byId.get(t.reviewerId);
-      if(named && named.isHead) return { id: named.id, split: named.id !== w.reportsTo };
+      if(named && named.id !== w.id && (named.isHead || isSubHead(named))) return { id: named.id, split: named.id !== w.reportsTo };
+      const sh = w.reviewSubHeadId && byId.get(w.reviewSubHeadId);
+      if(isSubHead(sh) && sh.id !== w.id) return { id: sh.id, split: true };
       const h = w.reportsTo && byId.get(w.reportsTo);
       if(h) return { id: h.id, split: false };
       const o = overseerOf(w);
@@ -13573,7 +13648,7 @@
       // head actually opens.
       const id = reviewerIdFor(s, targetMap[s.targetId], workerMap);
       const h = id ? workerMap[id] : null;
-      return (h && h.isHead) ? h : null;
+      return (h && (h.isHead || isSubHead(h))) ? h : null;
     };
     // A head always wins. The admin routing on a worker is only consulted
     // when nobody is above them, which is what makes it safe to leave set
