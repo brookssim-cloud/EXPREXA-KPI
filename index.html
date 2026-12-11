@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-11b';
+  const APP_BUILD = '2026-12-11c';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -16486,7 +16486,6 @@
         <h3>Redeem points</h3>
         <div class="help">Record when a worker exchanges points for a real prize or bonus. This deducts from their balance.</div>
         <div class="field"><label>Worker</label>
-          <input type="text" id="r-search" placeholder="Search name…" autocomplete="off" style="margin-bottom:6px;">
           <select id="r-worker"><option value="">— choose worker —</option>${workers.filter(w => !w.disabled).map(w=>`<option value="${w.id}">${escapeHtml(w.name)}</option>`).join('')}</select></div>
         <div id="r-bal" style="display:none;margin:-2px 0 12px;"></div>
         ${catalog.length>0 ? `<div class="field"><label>Quick-pick from catalog</label><select id="r-quickpick"><option value="">— choose a reward —</option>${catalog.map(c=>`<option value="${c.id}" data-name="${escapeHtml(c.name)}" data-cost="${c.pointsCost}">${escapeHtml(c.name)} (${c.pointsCost} pts)</option>`).join('')}</select></div>` : ''}
@@ -16544,11 +16543,11 @@
     };
     if(!_lim) drawCatalogList(catalog);
 
-    // Pick the worker by typing part of the name; then show their balance and
-    // which catalog rewards they can already claim.
+    // Once a worker is picked, show their balance and which catalog rewards
+    // they can already claim.
     let _rTotals = null;
     const activeWorkers = workers.filter(w => !w.disabled);
-    const rSel = document.getElementById('r-worker'), rSearch = document.getElementById('r-search');
+    const rSel = document.getElementById('r-worker');
     async function workerBalance(id){
       if(!_rTotals) _rTotals = await getTotalsEnsured();
       return _rTotals ? ((_rTotals.byWorker[id]||{}).balance || 0) : balanceFor(await getLedger(), id);
@@ -16584,15 +16583,6 @@
         o.disabled = cost > bal; o.textContent = `${o.dataset.name} (${o.dataset.cost} pts)${cost > bal ? ' — not enough points' : ''}`;
         if(o.disabled && o.selected) qp.value = ''; });
     }
-    rSearch.oninput = () => {
-      const q = rSearch.value.trim().toLowerCase();
-      const keep = rSel.value;
-      const list = activeWorkers.filter(w => !q || String(w.name).toLowerCase().includes(q));
-      rSel.innerHTML = `<option value="">${q ? (list.length ? `— ${list.length} found —` : '— no match —') : '— choose worker —'}</option>` + list.map(w => `<option value="${w.id}">${escapeHtml(w.name)}</option>`).join('');
-      if(list.some(w => w.id === keep)) rSel.value = keep;
-      else if(list.length === 1) rSel.value = list[0].id;
-      drawBalance();
-    };
     rSel.onchange = drawBalance;
 
     const quickpick = document.getElementById('r-quickpick');
@@ -16624,7 +16614,7 @@
       this.disabled = false; this.textContent = 'Record Redemption';
       if(ok){
         document.getElementById('r-prize').value=''; document.getElementById('r-cost').value='';
-        document.getElementById('r-worker').value=''; rSearch.value = ''; _rTotals = null; rSearch.oninput();
+        document.getElementById('r-worker').value=''; _rTotals = null; drawBalance();
         msg.style.color='var(--green)'; msg.textContent='Redemption recorded for ' + wName + '.';
         drawLedgerList(document.getElementById('r-filter').value, workers);
         drawRedeemedList(workers);
