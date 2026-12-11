@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-11c';
+  const APP_BUILD = '2026-12-11d';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -2396,23 +2396,34 @@
     if(c.url && c.key) _driveCfg = c;
     return c;
   }
+  // Files a worker may attach: PDF, or an Excel sheet (xlsx / xls / csv).
+  const FILE_ACCEPT = '.pdf,.xlsx,.xls,.csv,application/pdf,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv';
+  const FILE_MIME = { pdf: 'application/pdf', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', xls: 'application/vnd.ms-excel', csv: 'text/csv' };
+  function fileKind(f){
+    const n = String((f && f.name) || '').toLowerCase(), t = String((f && f.type) || '').toLowerCase();
+    if(/\.pdf$/.test(n) || /pdf$/.test(t)) return 'pdf';
+    if(/\.xlsx$/.test(n) || /spreadsheetml/.test(t)) return 'xlsx';
+    if(/\.xls$/.test(n) || t === 'application/vnd.ms-excel') return 'xls';
+    if(/\.csv$/.test(n) || t === 'text/csv') return 'csv';
+    return null;
+  }
   const toBase64 = buf => { const b = new Uint8Array(buf); let s = ''; for(let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(s); };
   async function uploadPdf(file, by){
     if(!file) throw new Error('No file picked.');
-    const isPdf = /pdf$/i.test(file.type || '') || /\.pdf$/i.test(file.name || '');
-    if(!isPdf) throw new Error('Only PDF files can be attached. · Hanya fail PDF boleh dilampirkan.');
-    if(file.size > PDF_MAX_BYTES) throw new Error('That PDF is over 10 MB. · PDF itu melebihi 10 MB.');
+    const kind = fileKind(file);
+    if(!kind) throw new Error('Only PDF or Excel files can be attached. · Hanya fail PDF atau Excel boleh dilampirkan.');
+    if(file.size > PDF_MAX_BYTES) throw new Error('That file is over 10 MB. · Fail itu melebihi 10 MB.');
     const cfg = await driveCfg();
-    if(!cfg.url || !cfg.key) throw new Error('PDF upload is not set up yet — send a photo instead, and tell the admin. · Muat naik PDF belum disediakan.');
+    if(!cfg.url || !cfg.key) throw new Error('File upload is not set up yet — send a photo instead, and tell the admin. · Muat naik fail belum disediakan.');
     const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 90000);
     try{
       // Sent as text/plain so the browser does not ask permission first
       // (Apps Script cannot answer that), which keeps it a single request.
       const res = await fetch(cfg.url, { method: 'POST', signal: ctl.signal, headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-        body: JSON.stringify({ key: cfg.key, name: String(file.name || 'file.pdf').slice(0, 120), by: String(by || '').slice(0, 40), data: toBase64(await file.arrayBuffer()) }) });
+        body: JSON.stringify({ key: cfg.key, name: String(file.name || 'file.' + kind).slice(0, 120), kind, by: String(by || '').slice(0, 40), data: toBase64(await file.arrayBuffer()) }) });
       const out = await res.json().catch(() => ({}));
-      if(!out.id) throw new Error(out.error ? 'Upload refused: ' + out.error : 'Upload failed (' + res.status + ').');
-      return { id: out.id, name: String(file.name || 'file.pdf').slice(0, 120), bytes: file.size, where: 'drive' };
+      if(!out.id) throw new Error(out.error ? 'Upload refused: ' + out.error + (kind !== 'pdf' && /not a PDF/i.test(out.error) ? ' (the Drive script needs the Excel update: see the Access tab)' : '') : 'Upload failed (' + res.status + ').');
+      return { id: out.id, name: String(file.name || 'file.' + kind).slice(0, 120), kind, bytes: file.size, where: 'drive' };
     }catch(e){
       throw new Error(e.name === 'AbortError' ? 'The upload took too long — check your signal and try again. · Muat naik terlalu lama, cuba lagi.' : e.message);
     }finally{ clearTimeout(t); }
@@ -2461,13 +2472,17 @@
   const fmtBytes = n => n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
   function pdfChipHtml(f){
     if(!f || !f.id) return '';
+    const icon = (f.kind || fileKind(f) || 'pdf') === 'pdf' ? '📄' : '📊';
     return `<button type="button" class="btn btn-ghost btn-sm" data-pdf="${escapeHtml(f.id)}" data-pdf-name="${escapeHtml(f.name || 'file.pdf')}"
-      style="margin-top:8px;width:auto;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">📄 ${escapeHtml(f.name || 'file.pdf')}${f.bytes ? ' · ' + fmtBytes(f.bytes) : ''}</button>`;
+      style="margin-top:8px;width:auto;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${icon} ${escapeHtml(f.name || 'file.pdf')}${f.bytes ? ' · ' + fmtBytes(f.bytes) : ''}</button>`;
   }
   async function openPdf(id, name){
+    // A PDF opens in a new tab. An Excel file cannot be shown in a browser,
+    // so it is downloaded and the phone or computer opens it in Excel / Sheets.
+    const kind = fileKind({ name }) || 'pdf';
     // Opened first, filled in after the download: a window opened after an
     // await counts as a pop-up and phones block it.
-    const win = window.open('', '_blank');
+    const win = kind === 'pdf' ? window.open('', '_blank') : null;
     if(win) win.document.write('<p style="font-family:sans-serif;padding:20px;">Opening ' + String(name || 'PDF').replace(/</g, '&lt;') + '…</p>');
     try{
       const cfg = await driveCfg();
@@ -2476,13 +2491,13 @@
       if(!out.data) throw new Error(out.error || 'not found');
       const bin = atob(out.data), arr = new Uint8Array(bin.length);
       for(let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-      const url = URL.createObjectURL(new Blob([arr], { type: 'application/pdf' }));
+      const url = URL.createObjectURL(new Blob([arr], { type: FILE_MIME[kind] || 'application/octet-stream' }));
       if(win) win.location.href = url;
-      else { const a = document.createElement('a'); a.href = url; a.download = name || 'file.pdf'; document.body.appendChild(a); a.click(); a.remove(); }
+      else { const a = document.createElement('a'); a.href = url; a.download = name || ('file.' + kind); document.body.appendChild(a); a.click(); a.remove(); }
       setTimeout(() => URL.revokeObjectURL(url), 120000);
     }catch(e){
       if(win) win.close();
-      alert('Could not open that PDF. Check your connection and try again.');
+      alert('Could not open that file. Check your connection and try again.');
     }
   }
   document.addEventListener('click', e => {
@@ -2503,8 +2518,8 @@
   });
   function pdfPickerHtml(key){
     return `<div style="margin-top:8px;padding:9px 11px;border:1.5px dashed var(--line);border-radius:10px;">
-      <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">📄 Or attach a PDF instead · Atau lampirkan PDF</div>
-      <input type="file" accept="application/pdf,.pdf" id="pdf-${key}">
+      <div style="font-size:12px;color:var(--muted);margin-bottom:4px;">📄 Or attach a PDF or Excel file instead · Atau lampirkan PDF atau Excel</div>
+      <input type="file" accept="${FILE_ACCEPT}" id="pdf-${key}">
       <div id="pdfname-${key}" style="font-size:11.5px;margin-top:4px;"></div>
     </div>`;
   }
@@ -2517,12 +2532,12 @@
       const f = el.files && el.files[0];
       onPick(null);
       if(!f){ lab.textContent = ''; return; }
-      const isPdf = /pdf$/i.test(f.type || '') || /\.pdf$/i.test(f.name || '');
+      const kind = fileKind(f);
       const bad = msg => { el.value = ''; lab.style.color = 'var(--red)'; lab.textContent = msg; };
-      if(!isPdf) return bad('Only PDF files. · Hanya fail PDF.');
-      if(f.size > PDF_PICK_MAX) return bad('Over 40 MB — too big. · Melebihi 40 MB.');
+      if(!kind) return bad('Only PDF or Excel files. · Hanya fail PDF atau Excel.');
+      if(f.size > (kind === 'pdf' ? PDF_PICK_MAX : PDF_MAX_BYTES)) return bad(kind === 'pdf' ? 'Over 40 MB — too big. · Melebihi 40 MB.' : 'Over 10 MB — too big. · Melebihi 10 MB.');
       let use = f;
-      if(f.size >= PDF_SHRINK_FROM){
+      if(kind === 'pdf' && f.size >= PDF_SHRINK_FROM){
         lab.style.color = 'var(--muted)'; lab.textContent = 'Making it smaller… · Mengecilkan fail…';
         try{
           use = await shrinkPdf(f, (i, n) => { if(mine === turn) lab.textContent = 'Making it smaller… page ' + i + ' of ' + n + ' · Mengecilkan…'; });
@@ -7327,7 +7342,7 @@
         if(!timeFrom || !timeTo) return fail('Fill in the time: from what time till what time.', 'Isi masa: dari pukul berapa hingga pukul berapa.');
         if(timeFrom === timeTo) return fail('The start and end time are the same.', 'Masa mula dan tamat adalah sama.');
         if(note.length < 3) return fail('Say briefly what you did.', 'Terangkan secara ringkas apa yang anda buat.');
-        if(!compressed && !pdfFile) return fail('Attach a photo or a PDF as proof.', 'Lampirkan gambar atau PDF sebagai bukti.');
+        if(!compressed && !pdfFile) return fail('Attach a photo, a PDF or an Excel file as proof.', 'Lampirkan gambar, PDF atau Excel sebagai bukti.');
         sendEl.disabled = true; sendEl.textContent = 'Sending… · Menghantar…';
         if(pdfFile && !pdfUp){
           try{ pdfUp = await uploadPdf(pdfFile, worker.name); }
@@ -7876,7 +7891,7 @@
         // Any hour counts now: a problem solved at 11am is as real as one at 11pm.
         if(!date || date > today || date < addDaysMY(today, -30)){ msgEl.textContent = 'Pick the day it happened, within the last 30 days. · Pilih tarikh ia berlaku, dalam 30 hari lepas.'; return; }
         if(note.length < 3){ msgEl.textContent = 'Say briefly what the problem was and what you did. · Terangkan ringkas masalah dan apa yang anda buat.'; return; }
-        if(!compressed && !pdfFile){ msgEl.textContent = 'Attach a photo, screenshot or PDF. · Lampirkan gambar, tangkapan skrin atau PDF.'; return; }
+        if(!compressed && !pdfFile){ msgEl.textContent = 'Attach a photo, screenshot, PDF or Excel file. · Lampirkan gambar, tangkapan skrin, PDF atau Excel.'; return; }
 
         sendEl.disabled = true; sendEl.textContent = 'Sending…';
         if(pdfFile && !pdfUp){
@@ -8529,7 +8544,7 @@
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
             <div>
               <div style="font-weight:600;font-size:13.5px;">${escapeHtml(sq.title)}</div>
-              <div style="font-size:11px;color:var(--muted);margin-top:2px;">${sq.requiresPdf ? '📄 PDF required' : (needsPhoto?'📷 Photo required':'✏️ Note only')}${capLabel}</div>
+              <div style="font-size:11px;color:var(--muted);margin-top:2px;">${sq.requiresPdf ? '📄 PDF / Excel required' : (needsPhoto?'📷 Photo required':'✏️ Note only')}${capLabel}</div>
             </div>
             <div class="target-pts">+${sq.points} pts</div>
           </div>
@@ -8571,7 +8586,7 @@
           <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
             <div>
               <div style="font-weight:600;font-size:13.5px;">${escapeHtml(sq.title)}</div>
-              <div style="font-size:11px;color:var(--muted);margin-top:2px;">${sq.requiresPdf ? '📄 PDF required' : (needsPhoto?'📷 Photo required':'✏️ Note only')}${(sq.expiresAtFixed || sq.expiryHours) ? ` &middot; ⏱ ${questDeadlineLabel(sq)}` : ''}${capLabel}</div>
+              <div style="font-size:11px;color:var(--muted);margin-top:2px;">${sq.requiresPdf ? '📄 PDF / Excel required' : (needsPhoto?'📷 Photo required':'✏️ Note only')}${(sq.expiresAtFixed || sq.expiryHours) ? ` &middot; ⏱ ${questDeadlineLabel(sq)}` : ''}${capLabel}</div>
             </div>
             <div class="target-pts">+${sq.points} pts</div>
           </div>
@@ -8784,7 +8799,7 @@
             </div>
             <div class="target-pts">+${t.points} pts</div>
           </div>
-          ${canSubmit ? `<div class="target-actions"><button class="btn btn-amber btn-sm" data-submit="${t.id}">${t.requiresPdf ? 'Submit PDF' : (needsPhoto ? 'Submit Proof Photo' : 'Mark Complete')}</button></div>` : ''}
+          ${canSubmit ? `<div class="target-actions"><button class="btn btn-amber btn-sm" data-submit="${t.id}">${t.requiresPdf ? 'Submit file' : (needsPhoto ? 'Submit Proof Photo' : 'Mark Complete')}</button></div>` : ''}
           ${t.status==='achieved' && lastSub && lastSub.status==='approved' && lastSub.reviewRemark && lastSub.remarkUnread === true
             ? (lastSub.replyRequired === true ? ''
               : lastSub.remarkAck === true ? `<div class="target-actions"><button class="btn btn-ghost btn-sm" data-remark-ack="${escapeHtml(lastSub.id)}">Got it · Faham ✓</button></div>` : '')
@@ -8817,8 +8832,8 @@
         // A task set to "PDF required": the file is the proof, no photo.
         if(t.requiresPdf){
           formHost.innerHTML = `
-            <div style="font-size:12.5px;font-weight:600;margin:4px 0 2px;">📄 This task needs a PDF file · Tugasan ini perlukan fail PDF</div>
-            ${pdfPickerHtml('t-' + targetId).replace('📄 Or attach a PDF instead · Atau lampirkan PDF', 'Pick the PDF · Pilih fail PDF')}
+            <div style="font-size:12.5px;font-weight:600;margin:4px 0 2px;">📄 This task needs a PDF or Excel file · Tugasan ini perlukan fail PDF atau Excel</div>
+            ${pdfPickerHtml('t-' + targetId).replace('📄 Or attach a PDF or Excel file instead · Atau lampirkan PDF atau Excel', 'Pick the PDF or Excel file · Pilih fail PDF atau Excel')}
             <textarea id="note-${targetId}" placeholder="Optional note" rows="2" style="width:100%;padding:9px 11px;border:1.5px solid var(--line);border-radius:8px;font-family:'Inter',sans-serif;font-size:13.5px;margin:8px 0;"></textarea>
             <button class="btn btn-primary btn-sm" id="send-${targetId}" disabled>Submit for Review</button>
             <div id="submsg-${targetId}" style="margin-top:6px;font-size:12px;"></div>`;
@@ -8828,7 +8843,7 @@
           sendBtn.onclick = async ()=>{
             if(!pdfFile) return;
             if(!pdfUp){
-              sendBtn.disabled = true; msgEl.style.color = 'var(--muted)'; msgEl.textContent = 'Uploading PDF… · Memuat naik PDF…';
+              sendBtn.disabled = true; msgEl.style.color = 'var(--muted)'; msgEl.textContent = 'Uploading file… · Memuat naik fail…';
               try{ pdfUp = await uploadPdf(pdfFile, worker.name); }
               catch(e){ sendBtn.disabled = false; msgEl.style.color = 'var(--red)'; msgEl.textContent = e.message; return; }
             }
@@ -8904,7 +8919,7 @@
           sendBtn.onclick = async ()=>{
             if(!compressed && !pdfFile) return;
             if(pdfFile && !pdfUp){
-              sendBtn.disabled = true; msgEl.style.color = 'var(--muted)'; msgEl.textContent = 'Uploading PDF… · Memuat naik PDF…';
+              sendBtn.disabled = true; msgEl.style.color = 'var(--muted)'; msgEl.textContent = 'Uploading file… · Memuat naik fail…';
               try{ pdfUp = await uploadPdf(pdfFile, worker.name); }
               catch(e){ sendBtn.disabled = false; msgEl.style.color = 'var(--red)'; msgEl.textContent = e.message; return; }
             }
@@ -10832,8 +10847,8 @@
 
     el.innerHTML = `
       <div class="card" style="margin-bottom:14px;">
-        <h3>PDF proof — Google Drive</h3>
-        <div class="help">Where PDFs that workers attach as proof are saved: your own Google Drive, through the small Google Apps Script you set up (see the setup notes in the script file). Paste its Web app address (ends in <b>/exec</b>) and the same key you put in the script.</div>
+        <h3>PDF / Excel proof — Google Drive</h3>
+        <div class="help">Where PDF and Excel files that workers attach as proof are saved: your own Google Drive, through the small Google Apps Script you set up (see the setup notes in the script file). Paste its Web app address (ends in <b>/exec</b>) and the same key you put in the script. Excel files need the December 2026 version of the script.</div>
         <div class="field"><label>Web app address</label>
           <input type="url" id="ac-drive-url" value="${escapeHtml(settings.pdfDriveUrl || '')}" placeholder="https://script.google.com/macros/s/…/exec"></div>
         <div class="field"><label>Key</label>
@@ -12271,7 +12286,7 @@
         </div>
         <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:10px;cursor:pointer;">
           <input type="checkbox" id="rt-requires-pdf"  style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
-          Requires a PDF file
+          Requires a PDF or Excel file
         </label>
         <button class="btn btn-amber btn-block" id="rt-add">Add Daily Target</button>
         <div id="rt-msg" style="margin-top:8px;font-size:12.5px;"></div>
@@ -12322,7 +12337,7 @@
         </label>
         <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-bottom:10px;cursor:pointer;margin-top:-6px;margin-bottom:14px;">
           <input type="checkbox" id="wt-requires-pdf"  style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
-          Requires a PDF file
+          Requires a PDF or Excel file
         </label>
         <button class="btn btn-amber btn-block" id="wt-add">Add Weekly Target</button>
         <div id="wt-msg" style="margin-top:8px;font-size:12.5px;"></div>
@@ -12813,7 +12828,7 @@
           return `
           <div style="padding:9px 0;border-top:1px solid var(--line);">
             <div class="ledger-row" style="border-top:none;padding:0;">
-              <div class="ledger-note">${escapeHtml(t.title)} <span style="font-size:10.5px;color:${needsPhoto?'var(--muted)':'var(--amber-dark)'};">${t.requiresPdf ? '📄 PDF required' : (needsPhoto?'📷 Photo required':'✏️ Note only')}</span>${
+              <div class="ledger-note">${escapeHtml(t.title)} <span style="font-size:10.5px;color:${needsPhoto?'var(--muted)':'var(--amber-dark)'};">${t.requiresPdf ? '📄 PDF / Excel required' : (needsPhoto?'📷 Photo required':'✏️ Note only')}</span>${
                 t.reviewerId ? `<span style="font-size:10.5px;color:var(--amber-dark);">&middot; reviewed by ${
                   isAdminReview(t.reviewerId) ? escapeHtml(reviewAdminLabel(t.reviewerId)) : escapeHtml((workers.find(w=>w.id===t.reviewerId)||{}).name || 'someone no longer here')}</span>` : ''}</div>
               <div style="display:flex;align-items:center;gap:8px;">
@@ -12879,7 +12894,7 @@
             </label>
             <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-bottom:10px;cursor:pointer;">
           <input type="checkbox" id="wt-edit-pdf-${templateId}" ${t.requiresPdf?'checked':''} style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
-          Requires a PDF file
+          Requires a PDF or Excel file
         </label>
             <div class="help" style="font-size:11px;margin-bottom:10px;">Saving also updates this week's active copies — including submissions awaiting review. Already-approved copies keep their original points.</div>
             <div style="display:flex;gap:8px;">
@@ -12945,7 +12960,7 @@
           return `
           <div style="padding:9px 0;border-top:1px solid var(--line);">
             <div class="ledger-row" style="border-top:none;padding:0;">
-              <div class="ledger-note">${escapeHtml(t.title)} <span style="font-size:10.5px;color:${needsPhoto?'var(--muted)':'var(--amber-dark)'};">${t.requiresPdf ? '📄 PDF required' : (needsPhoto?'📷 Photo required':'✏️ Note only')}</span>
+              <div class="ledger-note">${escapeHtml(t.title)} <span style="font-size:10.5px;color:${needsPhoto?'var(--muted)':'var(--amber-dark)'};">${t.requiresPdf ? '📄 PDF / Excel required' : (needsPhoto?'📷 Photo required':'✏️ Note only')}</span>
                 ${t.workerId ? `<span style="font-size:10.5px;color:var(--amber-dark);font-weight:700;">&middot; ${
                   escapeHtml(nameById[t.workerId] || 'someone no longer here')} only</span>` : ''}
                 ${t.reviewerId ? `<span style="font-size:10.5px;color:var(--amber-dark);">&middot; reviewed by ${
@@ -13027,7 +13042,7 @@
             </div>
             <label style="display:flex;align-items:center;gap:8px;font-size:12.5px;margin-bottom:10px;cursor:pointer;margin-top:8px;">
           <input type="checkbox" id="rt-edit-pdf-${templateId}" ${t.requiresPdf?'checked':''} style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
-          Requires a PDF file
+          Requires a PDF or Excel file
         </label>
             <div class="field" style="margin-bottom:8px;">
               <label>Give it to</label>
@@ -14347,7 +14362,7 @@
         </label>
         <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin:-4px 0 14px;cursor:pointer;">
           <input type="checkbox" id="sq-requires-pdf" style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
-          Requires a PDF file
+          Requires a PDF or Excel file
         </label>
         <button class="btn btn-amber btn-block" id="sq-add">Create Challenger Task</button>
         <div id="sq-msg" style="margin-top:8px;font-size:12.5px;"></div>
@@ -14421,7 +14436,7 @@
                 ${r.points} pts &middot; ${r.holders === 1 ? '1 worker holds it' : r.holders + ' workers hold it'}${bits.length ? ' &middot; ' + bits.join(', ') : ''}
               </div>
               <div style="color:var(--muted);font-size:11.5px;">
-                ${r.requiresPdf ? 'PDF file required' : (r.requiresPhoto ? 'Proof photo required' : 'No proof photo')}${r.deadline ? ' &middot; deadline ' + escapeHtml(String(r.deadline).slice(0,16).replace('T',' ')) : (r.deadlineDropped ? ' &middot; its old deadline has already passed, so it comes back without one' : ' &middot; no deadline')}
+                ${r.requiresPdf ? 'PDF / Excel file required' : (r.requiresPhoto ? 'Proof photo required' : 'No proof photo')}${r.deadline ? ' &middot; deadline ' + escapeHtml(String(r.deadline).slice(0,16).replace('T',' ')) : (r.deadlineDropped ? ' &middot; its old deadline has already passed, so it comes back without one' : ' &middot; no deadline')}
               </div>
             </div>
           </label>`;
@@ -14690,7 +14705,7 @@
       return `
         <div class="card" style="margin-bottom:10px;">
           <div class="ledger-row" style="border-top:none;padding:0;">
-            <div class="ledger-note">${escapeHtml(sq.title)} <span style="font-size:10.5px;color:${needsPhoto?'var(--muted)':'var(--amber-dark)'};">${sq.requiresPdf ? '📄 PDF required' : (needsPhoto?'📷 Photo required':'✏️ Note only')}</span>${sq.active===false ? ' <span style="font-size:10px;color:var(--red);">CLOSED</span>' : ''}</div>
+            <div class="ledger-note">${escapeHtml(sq.title)} <span style="font-size:10.5px;color:${needsPhoto?'var(--muted)':'var(--amber-dark)'};">${sq.requiresPdf ? '📄 PDF / Excel required' : (needsPhoto?'📷 Photo required':'✏️ Note only')}</span>${sq.active===false ? ' <span style="font-size:10px;color:var(--red);">CLOSED</span>' : ''}</div>
             <div style="display:flex;align-items:center;gap:8px;">
               <span class="target-pts">${sq.points} pts</span>
               <button class="btn btn-ghost btn-sm" data-sq-toggle="${sq.id}" style="padding:4px 9px;">${sq.active===false ? 'Reopen' : 'Close'}</button>
