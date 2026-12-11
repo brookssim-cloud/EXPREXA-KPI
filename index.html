@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-10f';
+  const APP_BUILD = '2026-12-11a';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -7182,6 +7182,9 @@
     }catch(e){ return null; }
   }
   function extraSentOn(c){ return c && c.submittedAt ? todayStrFromDate(new Date(c.submittedAt)) : ''; }
+  // Counts toward today's limit: sent today and not turned down. A claim that
+  // is not approved gives its slot back, so the worker can send a corrected one.
+  function extraUsesSlot(c, day){ return extraSentOn(c) === day && c.status !== 'rejected'; }
 
   async function renderExtraWork(host, worker){
     if(!host) return;
@@ -7189,7 +7192,7 @@
     try{ mine = await getMyExtraClaims(worker.id); }
     catch(e){ host.innerHTML = `<div class="help">Could not load your extra work right now. / Tidak dapat memuatkan kerja tambahan anda sekarang.</div>`; return; }
     const today = todayStr();
-    const usedToday = mine.filter(c => extraSentOn(c) === today).length;
+    const usedToday = mine.filter(c => extraUsesSlot(c, today)).length;
     const left = Math.max(0, EXTRA_DAILY_CAP - usedToday);
     const recent = mine.slice().sort((a,b) => String(b.submittedAt||'').localeCompare(String(a.submittedAt||''))).slice(0, 5);
     const statusOf = c => c.status === 'approved'
@@ -7334,7 +7337,7 @@
           // Counted again from the server, not from the page — they may
           // have sent one from another phone since it loaded.
           const fresh = await getMyExtraClaims(worker.id);
-          if(fresh.filter(c => extraSentOn(c) === todayStr()).length >= EXTRA_DAILY_CAP){
+          if(fresh.filter(c => extraUsesSlot(c, todayStr())).length >= EXTRA_DAILY_CAP){
             sendEl.disabled = false; sendEl.textContent = 'Send to admin · Hantar kepada admin';
             return fail(`You have already sent ${EXTRA_DAILY_CAP} today.`, `Anda sudah menghantar ${EXTRA_DAILY_CAP} hari ini.`);
           }
