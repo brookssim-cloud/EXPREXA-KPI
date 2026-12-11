@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-11a';
+  const APP_BUILD = '2026-12-11b';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -16485,7 +16485,10 @@
       <div class="card">
         <h3>Redeem points</h3>
         <div class="help">Record when a worker exchanges points for a real prize or bonus. This deducts from their balance.</div>
-        <div class="field"><label>Worker</label><select id="r-worker"><option value="">— choose worker —</option>${workers.filter(w => !w.disabled).map(w=>`<option value="${w.id}">${escapeHtml(w.name)}</option>`).join('')}</select></div>
+        <div class="field"><label>Worker</label>
+          <input type="text" id="r-search" placeholder="Search name…" autocomplete="off" style="margin-bottom:6px;">
+          <select id="r-worker"><option value="">— choose worker —</option>${workers.filter(w => !w.disabled).map(w=>`<option value="${w.id}">${escapeHtml(w.name)}</option>`).join('')}</select></div>
+        <div id="r-bal" style="display:none;margin:-2px 0 12px;"></div>
         ${catalog.length>0 ? `<div class="field"><label>Quick-pick from catalog</label><select id="r-quickpick"><option value="">— choose a reward —</option>${catalog.map(c=>`<option value="${c.id}" data-name="${escapeHtml(c.name)}" data-cost="${c.pointsCost}">${escapeHtml(c.name)} (${c.pointsCost} pts)</option>`).join('')}</select></div>` : ''}
         <div class="row2">
           <div class="field"><label>Prize / bonus</label><input type="text" id="r-prize" placeholder="e.g. RM50 voucher"></div>
@@ -16541,6 +16544,57 @@
     };
     if(!_lim) drawCatalogList(catalog);
 
+    // Pick the worker by typing part of the name; then show their balance and
+    // which catalog rewards they can already claim.
+    let _rTotals = null;
+    const activeWorkers = workers.filter(w => !w.disabled);
+    const rSel = document.getElementById('r-worker'), rSearch = document.getElementById('r-search');
+    async function workerBalance(id){
+      if(!_rTotals) _rTotals = await getTotalsEnsured();
+      return _rTotals ? ((_rTotals.byWorker[id]||{}).balance || 0) : balanceFor(await getLedger(), id);
+    }
+    async function drawBalance(){
+      const box = document.getElementById('r-bal'), id = rSel.value;
+      const qp = document.getElementById('r-quickpick');
+      if(!id){ box.style.display = 'none'; if(qp) [...qp.options].forEach(o => { if(o.value){ o.disabled = false; o.textContent = `${o.dataset.name} (${o.dataset.cost} pts)`; } }); return; }
+      box.style.display = ''; box.innerHTML = '<div class="help" style="margin:0;">Loading balance…</div>';
+      const bal = await workerBalance(id);
+      if(rSel.value !== id) return;
+      const sorted = catalog.slice().sort((a,b) => a.pointsCost - b.pointsCost);
+      const can = sorted.filter(c => c.pointsCost <= bal), cant = sorted.filter(c => c.pointsCost > bal);
+      box.innerHTML = `<div style="border:1px solid var(--line);border-radius:10px;padding:12px 14px;background:#FAFBFD;">
+          <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap;">
+            <span style="font-size:12px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.04em;">Points balance</span>
+            <span style="font-family:'Space Grotesk',sans-serif;font-size:22px;font-weight:700;color:var(--ink);">${bal.toLocaleString('en-MY')} pts</span></div>
+          ${catalog.length ? `<div style="margin-top:8px;font-size:12.5px;">
+            ${can.length ? `<div style="font-weight:700;color:var(--green);margin-bottom:4px;">Can claim now (${can.length})</div>
+              <div style="display:flex;flex-wrap:wrap;gap:6px;">${can.map(c => `<button type="button" class="btn btn-sm" data-r-pick="${c.id}" style="width:auto;background:rgba(31,157,107,.12);color:var(--green);border:1px solid rgba(31,157,107,.35);">${escapeHtml(c.name)} · ${c.pointsCost} pts</button>`).join('')}</div>`
+              : `<div style="color:var(--muted);">Not enough points for any reward yet.</div>`}
+            ${cant.length ? `<div style="font-weight:700;color:var(--muted);margin:10px 0 4px;">Not yet</div>
+              ${cant.map(c => `<div style="color:var(--muted);">${escapeHtml(c.name)} · ${c.pointsCost} pts <span style="font-size:11.5px;">(needs ${(c.pointsCost - bal).toLocaleString('en-MY')} more)</span></div>`).join('')}` : ''}
+          </div>` : ''}
+        </div>`;
+      box.querySelectorAll('[data-r-pick]').forEach(b => b.onclick = () => {
+        const c = catalog.find(x => x.id === b.dataset.rPick); if(!c) return;
+        document.getElementById('r-prize').value = c.name; document.getElementById('r-cost').value = c.pointsCost;
+        if(qp) qp.value = c.id;
+      });
+      // The quick-pick list greys out what this worker cannot afford.
+      if(qp) [...qp.options].forEach(o => { if(!o.value) return; const cost = +o.dataset.cost;
+        o.disabled = cost > bal; o.textContent = `${o.dataset.name} (${o.dataset.cost} pts)${cost > bal ? ' — not enough points' : ''}`;
+        if(o.disabled && o.selected) qp.value = ''; });
+    }
+    rSearch.oninput = () => {
+      const q = rSearch.value.trim().toLowerCase();
+      const keep = rSel.value;
+      const list = activeWorkers.filter(w => !q || String(w.name).toLowerCase().includes(q));
+      rSel.innerHTML = `<option value="">${q ? (list.length ? `— ${list.length} found —` : '— no match —') : '— choose worker —'}</option>` + list.map(w => `<option value="${w.id}">${escapeHtml(w.name)}</option>`).join('');
+      if(list.some(w => w.id === keep)) rSel.value = keep;
+      else if(list.length === 1) rSel.value = list[0].id;
+      drawBalance();
+    };
+    rSel.onchange = drawBalance;
+
     const quickpick = document.getElementById('r-quickpick');
     if(quickpick){
       quickpick.onchange = ()=>{
@@ -16570,7 +16624,7 @@
       this.disabled = false; this.textContent = 'Record Redemption';
       if(ok){
         document.getElementById('r-prize').value=''; document.getElementById('r-cost').value='';
-        document.getElementById('r-worker').value='';
+        document.getElementById('r-worker').value=''; rSearch.value = ''; _rTotals = null; rSearch.oninput();
         msg.style.color='var(--green)'; msg.textContent='Redemption recorded for ' + wName + '.';
         drawLedgerList(document.getElementById('r-filter').value, workers);
         drawRedeemedList(workers);
