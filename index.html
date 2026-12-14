@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-14c';
+  const APP_BUILD = '2026-12-14d';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -4651,15 +4651,20 @@
   // no extra reads. Daily tasks for yesterday, a weekly whose week ended
   // yesterday, and challenger tasks that ran out yesterday. A revived fail
   // is taken off the fail list, so it drops off here too.
-  async function fillYdayFails(elId){
+  // A head sees the same card on their own page, cut down to the people who
+  // report to them (opts.onlyIds).
+  async function fillYdayFails(elId, opts){
     const el = document.getElementById(elId);
     if(!el) return;
+    const only = opts && opts.onlyIds ? new Set(opts.onlyIds) : null;
+    const who = only ? 'your team' : 'admin only';
     try{
       const yday = workYesterday();
       const [fails, workers] = await Promise.all([getFails(), getWorkers()]);
       const byId = new Map(workers.map(w => [w.id, w]));
       const hit = f => {
         if(!f || !byId.has(f.workerId)) return false;
+        if(only && !only.has(f.workerId)) return false;
         const type = f.type || (f.sideQuestId ? 'sidequest' : (f.weekOf ? 'weekly' : 'daily'));
         if(type === 'daily') return f.taskDate === yday;
         if(type === 'weekly') return !!f.weekOf && addDaysMY(f.weekOf, 6) === yday;
@@ -4677,7 +4682,7 @@
       if(!rows.length){
         el.innerHTML = `<div style="margin:10px 0 0;padding:10px 14px;border-radius:12px;background:#E9F6EE;border:1.5px solid #8CCBA5;
           font-size:12.5px;font-weight:600;color:#1E7A46;">✓ No failed tasks yesterday (${d}) · Tiada tugasan gagal semalam
-          <span style="font-weight:500;opacity:.8;"> · admin only</span></div>`;
+          <span style="font-weight:500;opacity:.8;"> · ${who}</span></div>`;
         return;
       }
       const total = rows.reduce((n, r) => n + r.list.length, 0);
@@ -4701,7 +4706,7 @@
         <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:4px;">
           <div>
             <div style="font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#A93226;">
-              Failed yesterday · ${d} <span style="opacity:.75;">· admin only</span></div>
+              Failed yesterday · ${d} <span style="opacity:.75;">· ${who}</span></div>
             <div style="font-size:10.5px;color:#A93226;">Gagal semalam · ${rows.length} ${rows.length === 1 ? 'person' : 'people'}, ${total} task${total === 1 ? '' : 's'}</div>
           </div>
           <div style="font-size:22px;line-height:1;">⚠️</div>
@@ -8474,6 +8479,7 @@
         <div class="help" style="margin-top:6px;margin-bottom:0;">Currently ranked #${myRank} of ${allWorkers.length}</div>
         ${seasonEndNoticeHtml()}
       </div>
+      ${myTeam.length ? '<div id="wp-yfails"></div>' : ''}
       <div id="wp-daytop" style="margin-top:14px;"></div>
       <div id="wp-xking"></div>
       <div id="wp-honours"></div>
@@ -9082,6 +9088,7 @@
     }
 
     wireBuildTag();
+    if(myTeam.length) fillYdayFails('wp-yfails', { onlyIds: myTeam.map(w => w.id) });
     fillDayTop('wp-daytop', worker.id, lbGroupOf(worker));
     fillExtraKing('wp-xking', worker.id, lbGroupOf(worker));
     fillHonours('wp-honours', worker.id, lbGroupOf(worker));
