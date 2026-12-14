@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-14b';
+  const APP_BUILD = '2026-12-14c';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -4684,15 +4684,18 @@
       const SHOW = 6;
       const kindTxt = f => f.failKind === 'rejected' ? 'rejected' : f.failKind === 'expired' ? 'not submitted' : 'failed';
       const tag = f => f.type === 'weekly' || f.weekOf ? 'Weekly · ' : (f.type === 'sidequest' || f.sideQuestId) ? 'Challenger · ' : '';
-      const rowHtml = (r, i) => `<div class="yf-row" style="${i >= SHOW ? 'display:none;' : ''}padding:7px 9px;border-radius:9px;margin-top:4px;background:rgba(255,255,255,.6);">
-          <div style="display:flex;align-items:center;gap:8px;">
+      const rowHtml = (r, i) => `<div class="yf-row" style="${i >= SHOW ? 'display:none;' : ''}border-radius:9px;margin-top:4px;background:rgba(255,255,255,.6);">
+          <div class="yf-head" style="display:flex;align-items:center;gap:8px;padding:7px 9px;cursor:pointer;" title="Tap to see the tasks">
+            <div class="yf-arrow" style="font-size:10px;color:#A93226;width:10px;transition:transform .15s;">▶</div>
             <div style="flex:1;min-width:0;font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:14px;color:var(--ink);
-              overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(r.w.name || '')}
-              <span style="font-family:Inter,sans-serif;font-weight:500;font-size:11px;color:var(--muted,#64748B);">${escapeHtml(r.w.role || '')}</span></div>
+              overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(r.w.name || '')}</div>
             <div style="font-weight:700;font-size:12px;color:#fff;background:#C0392B;border-radius:999px;padding:2px 9px;white-space:nowrap;">${r.list.length} failed</div>
           </div>
-          ${r.list.map(f => `<div title="${escapeHtml(f.title || '')}" style="font-size:11.5px;color:#7A2E24;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-            • ${tag(f)}${escapeHtml(f.title || '')} <span style="opacity:.75;">(${kindTxt(f)})</span></div>`).join('')}
+          <div class="yf-detail" style="display:none;padding:0 9px 8px 27px;">
+            ${r.w.role ? `<div style="font-size:11px;color:var(--muted,#64748B);margin-bottom:2px;">${escapeHtml(r.w.role)}</div>` : ''}
+            ${r.list.map(f => `<div style="font-size:11.5px;color:#7A2E24;margin-top:3px;line-height:1.35;">
+              • ${tag(f)}${escapeHtml(f.title || '')} <span style="opacity:.75;">(${kindTxt(f)})</span></div>`).join('')}
+          </div>
         </div>`;
       el.innerHTML = `<div style="margin:10px 0 0;padding:12px 14px;border-radius:12px;background:linear-gradient(135deg,#FDECEA,#FAD7D2);border:1.5px solid #E08A7E;">
         <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:4px;">
@@ -4706,6 +4709,11 @@
         ${rows.map(rowHtml).join('')}
         ${rows.length > SHOW ? `<button class="btn btn-ghost btn-sm" id="yf-more" style="margin-top:8px;">Show all ${rows.length}</button>` : ''}
       </div>`;
+      el.querySelectorAll('.yf-head').forEach(h => h.onclick = () => {
+        const det = h.nextElementSibling, open = det.style.display !== 'none';
+        det.style.display = open ? 'none' : '';
+        h.querySelector('.yf-arrow').style.transform = open ? '' : 'rotate(90deg)';
+      });
       const more = el.querySelector('#yf-more');
       if(more) more.onclick = () => {
         const open = more.dataset.open === '1';
@@ -9710,8 +9718,8 @@
         <div id="gen-note" style="display:none;margin:8px 0 0;padding:7px 11px;
           background:#FFF3DD;color:var(--amber-dark);border-radius:8px;
           font-size:12px;font-weight:600;"></div>
-        <div id="admin-daytop" style="margin:10px 0 0;"></div>
         <div id="admin-yfails"></div>
+        <div id="admin-daytop" style="margin:10px 0 0;"></div>
         <div id="admin-xking"></div>
         <div id="admin-honours"></div>
         <div class="content">
