@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-11d';
+  const APP_BUILD = '2026-12-14b';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -4027,6 +4027,9 @@
   async function setFailsAndCounts(fails){
     const ok = await setList(K_FAILS, fails);
     if(!ok) return false;
+    // A revive or a backdated closure takes a fail away: the admin's
+    // "Failed yesterday" card follows at once, from the list just saved.
+    if(document.getElementById('admin-yfails')) fillYdayFails('admin-yfails');
     try{
       await saveDoc(K_FAIL_COUNTS, computeFailCounts(fails));
     }catch(e){ console.error('Could not update fail counts cache:', e); }
@@ -4640,6 +4643,80 @@
         document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
       }, 'image/png');
     };
+  }
+
+  // ---- Yesterday's misses (admin only) ----
+  // Who let a task fail on the last work day, so it can be followed up first
+  // thing. Built from the fail list the daily run has just read, so it costs
+  // no extra reads. Daily tasks for yesterday, a weekly whose week ended
+  // yesterday, and challenger tasks that ran out yesterday. A revived fail
+  // is taken off the fail list, so it drops off here too.
+  async function fillYdayFails(elId){
+    const el = document.getElementById(elId);
+    if(!el) return;
+    try{
+      const yday = workYesterday();
+      const [fails, workers] = await Promise.all([getFails(), getWorkers()]);
+      const byId = new Map(workers.map(w => [w.id, w]));
+      const hit = f => {
+        if(!f || !byId.has(f.workerId)) return false;
+        const type = f.type || (f.sideQuestId ? 'sidequest' : (f.weekOf ? 'weekly' : 'daily'));
+        if(type === 'daily') return f.taskDate === yday;
+        if(type === 'weekly') return !!f.weekOf && addDaysMY(f.weekOf, 6) === yday;
+        if(f.failedAt){ const d = new Date(f.failedAt); return !isNaN(d) && workDayOf(d) === yday; }
+        return false;
+      };
+      const per = new Map();
+      fails.filter(hit).forEach(f => {
+        if(!per.has(f.workerId)) per.set(f.workerId, []);
+        per.get(f.workerId).push(f);
+      });
+      const rows = [...per.entries()].map(([id, list]) => ({ w: byId.get(id), list }))
+        .sort((a, b) => b.list.length - a.list.length || String(a.w.name).localeCompare(String(b.w.name)));
+      const d = new Date(yday + 'T12:00:00Z').toLocaleDateString('en-GB', { day:'numeric', month:'short', timeZone:'UTC' });
+      if(!rows.length){
+        el.innerHTML = `<div style="margin:10px 0 0;padding:10px 14px;border-radius:12px;background:#E9F6EE;border:1.5px solid #8CCBA5;
+          font-size:12.5px;font-weight:600;color:#1E7A46;">✓ No failed tasks yesterday (${d}) · Tiada tugasan gagal semalam
+          <span style="font-weight:500;opacity:.8;"> · admin only</span></div>`;
+        return;
+      }
+      const total = rows.reduce((n, r) => n + r.list.length, 0);
+      const SHOW = 6;
+      const kindTxt = f => f.failKind === 'rejected' ? 'rejected' : f.failKind === 'expired' ? 'not submitted' : 'failed';
+      const tag = f => f.type === 'weekly' || f.weekOf ? 'Weekly · ' : (f.type === 'sidequest' || f.sideQuestId) ? 'Challenger · ' : '';
+      const rowHtml = (r, i) => `<div class="yf-row" style="${i >= SHOW ? 'display:none;' : ''}padding:7px 9px;border-radius:9px;margin-top:4px;background:rgba(255,255,255,.6);">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <div style="flex:1;min-width:0;font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:14px;color:var(--ink);
+              overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(r.w.name || '')}
+              <span style="font-family:Inter,sans-serif;font-weight:500;font-size:11px;color:var(--muted,#64748B);">${escapeHtml(r.w.role || '')}</span></div>
+            <div style="font-weight:700;font-size:12px;color:#fff;background:#C0392B;border-radius:999px;padding:2px 9px;white-space:nowrap;">${r.list.length} failed</div>
+          </div>
+          ${r.list.map(f => `<div title="${escapeHtml(f.title || '')}" style="font-size:11.5px;color:#7A2E24;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+            • ${tag(f)}${escapeHtml(f.title || '')} <span style="opacity:.75;">(${kindTxt(f)})</span></div>`).join('')}
+        </div>`;
+      el.innerHTML = `<div style="margin:10px 0 0;padding:12px 14px;border-radius:12px;background:linear-gradient(135deg,#FDECEA,#FAD7D2);border:1.5px solid #E08A7E;">
+        <div style="display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin-bottom:4px;">
+          <div>
+            <div style="font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:#A93226;">
+              Failed yesterday · ${d} <span style="opacity:.75;">· admin only</span></div>
+            <div style="font-size:10.5px;color:#A93226;">Gagal semalam · ${rows.length} ${rows.length === 1 ? 'person' : 'people'}, ${total} task${total === 1 ? '' : 's'}</div>
+          </div>
+          <div style="font-size:22px;line-height:1;">⚠️</div>
+        </div>
+        ${rows.map(rowHtml).join('')}
+        ${rows.length > SHOW ? `<button class="btn btn-ghost btn-sm" id="yf-more" style="margin-top:8px;">Show all ${rows.length}</button>` : ''}
+      </div>`;
+      const more = el.querySelector('#yf-more');
+      if(more) more.onclick = () => {
+        const open = more.dataset.open === '1';
+        el.querySelectorAll('.yf-row').forEach((x, i) => { if(i >= SHOW) x.style.display = open ? 'none' : ''; });
+        more.dataset.open = open ? '' : '1';
+        more.textContent = open ? 'Show all ' + rows.length : 'Show fewer';
+      };
+    }catch(e){
+      console.error("Could not list yesterday's fails:", e);
+      el.innerHTML = '';
+    }
   }
 
   async function fillDayTop(elId, meId, group){
@@ -9634,6 +9711,7 @@
           background:#FFF3DD;color:var(--amber-dark);border-radius:8px;
           font-size:12px;font-weight:600;"></div>
         <div id="admin-daytop" style="margin:10px 0 0;"></div>
+        <div id="admin-yfails"></div>
         <div id="admin-xking"></div>
         <div id="admin-honours"></div>
         <div class="content">
@@ -9660,7 +9738,7 @@
     fillDayTop('admin-daytop', null);
     fillExtraKing('admin-xking', null);
     fillHonours('admin-honours', null);
-    if(FIRST_VIEW !== 'leaderboard') ['admin-daytop','admin-xking','admin-honours'].forEach(id => { const x = document.getElementById(id); if(x) x.style.display = 'none'; });
+    if(FIRST_VIEW !== 'leaderboard') ['admin-daytop','admin-yfails','admin-xking','admin-honours'].forEach(id => { const x = document.getElementById(id); if(x) x.style.display = 'none'; });
     healTotalsDaily();
     healFailedButApproved();
     healWeeklyTwins();
@@ -9700,7 +9778,7 @@
         t.classList.add('active');
         document.getElementById('view-'+t.dataset.view).classList.add('active');
         // Yesterday's top earner belongs with the rankings, not above every tab.
-        ['admin-daytop','admin-xking','admin-honours'].forEach(id => { const x = document.getElementById(id);
+        ['admin-daytop','admin-yfails','admin-xking','admin-honours'].forEach(id => { const x = document.getElementById(id);
           if(x) x.style.display = t.dataset.view === 'leaderboard' ? '' : 'none'; });
         renderView(t.dataset.view);
       };
@@ -9750,6 +9828,7 @@
     try{
       await generateDailyTargets();
       if(bar) bar.style.display = 'none';
+      fillYdayFails('admin-yfails');
       // After the day's tasks and yesterday's fails are in place.
       refreshScoresIfDue(30);
       // Repaint whatever they are looking at, in case generation changed it.
@@ -9758,6 +9837,7 @@
       await updateReviewDot();
     }catch(e){
       console.error('Daily task generation failed:', e);
+      fillYdayFails('admin-yfails');
       if(bar){
         bar.textContent = 'Today\u2019s tasks could not be updated \u2014 tap to try again';
         bar.style.cursor = 'pointer';
