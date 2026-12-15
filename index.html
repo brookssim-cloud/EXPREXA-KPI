@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-15a';
+  const APP_BUILD = '2026-12-15b';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -3703,7 +3703,7 @@
   // v2: rebuilt once from the full ledger, because the first copy missed a
   // redemption recorded from a device still running an older build.
   const K_REDEMPTIONS = 'perf-redemptions-v2';
-  const isRewardRedemption = l => l && l.type === 'redeemed' && !/^Hell Mode/.test(l.note || '');
+  const isRewardRedemption = l => l && l.type === 'redeemed' && !/^(Hell Mode|Demerit)/.test(l.note || '');
   const slimRedemption = l => ({ id: l.id, workerId: l.workerId, note: l.note || '', points: l.points || 0, date: l.date || '' });
   async function getRedemptions(){
     const hit = cacheGet(K_REDEMPTIONS);
@@ -3997,16 +3997,16 @@
 
   // ---- Demerits ----
   // An admin lodges a demerit for conduct; each one takes a fixed number of
-  // points straight off the worker, as a negative 'earned' entry, so it
-  // lowers the season score and ranking as well as the balance. Removing a
-  // demerit puts the points back with an opposite entry, so the ledger keeps
-  // both sides on record.
+  // points off the worker's balance only. It is a 'redeemed'-type entry, like
+  // a Hell Mode give-up, so points earned, the season score and rankings do
+  // not move. Removing a demerit puts the points back with an opposite entry,
+  // so the ledger keeps both sides on record. Neither counts as a reward.
   const K_DEMERITS = 'perf-demerits';
   const DEMERIT_POINTS = 5;
   async function getDemerits(){ return getList(K_DEMERITS); }
   async function lodgeDemerit(workerId, reason, date){
     const id = uid(), at = new Date().toISOString();
-    const ok = await appendLedger([{ id: 'dm-' + id, workerId, type: 'earned', points: -DEMERIT_POINTS,
+    const ok = await appendLedger([{ id: 'dm-' + id, workerId, type: 'redeemed', points: DEMERIT_POINTS,
       note: 'Demerit — ' + reason, date: todayStr(), at, kind: 'demerit', demeritId: id }]);
     if(ok === false) return false;
     const all = await getDemerits();
@@ -4019,7 +4019,7 @@
     const all = await getDemerits();
     const d = all.find(x => x.id === id);
     if(!d) return true;
-    const ok = await appendLedger([{ id: 'dm-undo-' + id, workerId: d.workerId, type: 'earned', points: Number(d.points) || DEMERIT_POINTS,
+    const ok = await appendLedger([{ id: 'dm-undo-' + id, workerId: d.workerId, type: 'redeemed', points: -(Number(d.points) || DEMERIT_POINTS),
       note: 'Demerit removed — ' + d.reason, date: todayStr(), at: d.loggedAt || new Date().toISOString(), kind: 'demerit-undo', demeritId: id }]);
     if(ok === false) return false;
     if(!(await setList(K_DEMERITS, all.filter(x => x.id !== id)))) return false;
@@ -4683,6 +4683,26 @@
   // no extra reads. Daily tasks for yesterday, a weekly whose week ended
   // yesterday, and challenger tasks that ran out yesterday. A revived fail
   // is taken off the fail list, so it drops off here too.
+  // The worker's own demerits under their balance: how many, the points off
+  // and each reason. Shown only when they have one.
+  async function fillMyDemerits(elId, workerId){
+    const el = document.getElementById(elId);
+    if(!el) return;
+    try{
+      const mine = (await getDemerits()).filter(d => d.workerId === workerId)
+        .sort((a,b) => String(b.loggedAt||'').localeCompare(String(a.loggedAt||'')));
+      if(!mine.length){ el.innerHTML = ''; return; }
+      const off = mine.reduce((n,d) => n + (Number(d.points) || DEMERIT_POINTS), 0);
+      el.innerHTML = `<details style="margin:10px 0 0;padding:10px 12px;border-radius:10px;background:#FDF2F1;border:1px solid #F2C4BE;">
+        <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:#A93226;">⚠️ ${mine.length} demerit${mine.length===1?'':'s'} · −${off} pts from balance
+          <span style="font-weight:500;color:#A93226;opacity:.8;"> · Demerit · tap to see</span></summary>
+        ${mine.map(d => `<div style="padding:6px 0 0;margin-top:6px;border-top:1px solid #F2C4BE;font-size:12px;color:var(--ink);">
+          ${escapeHtml(d.reason)}<div style="font-size:10.5px;color:var(--muted);">${d.date || ''} · −${Number(d.points)||DEMERIT_POINTS} pts</div></div>`).join('')}
+        <div style="font-size:10.5px;color:var(--muted);margin-top:6px;">Your score and ranking are not affected. Think it's wrong? Speak to admin.</div>
+      </details>`;
+    }catch(e){ el.innerHTML = ''; }
+  }
+
   // A head sees the same card on their own page, cut down to the people who
   // report to them (opts.onlyIds).
   async function fillYdayFails(elId, opts){
@@ -8545,6 +8565,7 @@
         <div class="n">${bal}</div>
         <div class="l">Points balance &middot; ${earned} earned lifetime</div>
       </div>
+      <div id="wp-demerits"></div>
       ${myScore ? (()=>{
         const b = scoreBand(myScore.score);
         const bar = (label, val) => val === null ? '' : `
@@ -9123,6 +9144,7 @@
 
     wireBuildTag();
     if(myTeam.length) fillYdayFails('wp-yfails', { onlyIds: myTeam.map(w => w.id) });
+    fillMyDemerits('wp-demerits', worker.id);
     fillDayTop('wp-daytop', worker.id, lbGroupOf(worker));
     fillExtraKing('wp-xking', worker.id, lbGroupOf(worker));
     fillHonours('wp-honours', worker.id, lbGroupOf(worker));
@@ -11975,7 +11997,7 @@
         host.innerHTML = `
           <div style="margin-top:8px;padding:12px;background:#FDF2F1;border:1px solid #F2C4BE;border-radius:8px;">
             <div class="eyebrow" style="margin-bottom:4px;color:var(--red);">Lodge a demerit · −${DEMERIT_POINTS} points</div>
-            <div class="help">Each demerit takes ${DEMERIT_POINTS} points off ${escapeHtml(w.name || 'this worker')} straight away. It lowers their season score and ranking as well as their balance, and shows in their points history with the reason.</div>
+            <div class="help">Each demerit takes ${DEMERIT_POINTS} points off ${escapeHtml(w.name || 'this worker')}'s balance straight away (points they can spend on rewards). Their points earned, score and ranking do not change. It shows in their points history with the reason.</div>
             <div class="field" style="margin-bottom:8px;"><label style="font-size:11px;">Reason</label><input type="text" id="dm-reason-${workerId}" placeholder="e.g. Late to report for duty without notice"></div>
             <div class="field" style="margin-bottom:8px;"><label style="font-size:11px;">Date it happened</label><input type="date" id="dm-date-${workerId}" value="${todayStr()}"></div>
             <button class="btn btn-red btn-block" data-dm-add="${workerId}">Lodge demerit (−${DEMERIT_POINTS} pts)</button>
@@ -11999,7 +12021,7 @@
           const date = document.getElementById('dm-date-'+workerId).value;
           const msg = document.getElementById('dm-msg-'+workerId);
           if(!reason){ msg.style.color='var(--red)'; msg.textContent='Write the reason for the demerit.'; return; }
-          if(!confirm(`Lodge a demerit for ${w.name}?\n\n${reason}\n\n${DEMERIT_POINTS} points come off straight away.`)) return;
+          if(!confirm(`Lodge a demerit for ${w.name}?\n\n${reason}\n\n${DEMERIT_POINTS} points come off their balance straight away.`)) return;
           this.disabled = true; this.textContent = 'Lodging…';
           const ok = await lodgeDemerit(workerId, reason, date);
           if(ok){ demerits = await getDemerits(); drawWorkerList(); }
@@ -15332,7 +15354,7 @@
     const c = r.counts;
     const mine = (ledger || []).filter(l => l.workerId === w.id);
     const pointsEarned = mine.filter(l => l.type === 'earned').reduce((s,l) => s + (l.points||0), 0);
-    const rewards = mine.filter(l => l.type === 'redeemed' && !/^Hell Mode/.test(l.note || '') && inP(l.date));
+    const rewards = mine.filter(l => l.type === 'redeemed' && !/^(Hell Mode|Demerit)/.test(l.note || '') && inP(l.date));
     const pointsRedeemed = rewards.reduce((s,l) => s + (l.points||0), 0);
     // Money: read from the reward's name ("RM10", "RM50 voucher"). A reward
     // named without an RM amount is counted separately, never guessed.
@@ -16909,7 +16931,7 @@
       const w = workerMap[l.workerId];
       return `<div class="ledger-row"><div><div class="ledger-note">${escapeHtml(l.note)} ${filterId==='all'&&w?'&middot; <strong>'+escapeHtml(w.name)+'</strong>':''}</div>
         <div class="ledger-date">${l.date}</div></div>
-        <div class="ledger-pts ${l.type==='earned' && l.points >= 0?'pts-earn':'pts-redeem'}">${l.type==='earned' && l.points >= 0?'+':'-'}${Math.abs(l.points)}</div></div>`;
+        <div class="ledger-pts ${(l.type==='earned'?1:-1)*l.points >= 0?'pts-earn':'pts-redeem'}">${(l.type==='earned'?1:-1)*l.points >= 0?'+':'-'}${Math.abs(l.points)}</div></div>`;
     }).join('') + `</div>` + pagerHtml(page, sorted.length);
     wirePager(listEl, page, sorted.length, p => drawLedgerList(filterId, workers, p));
   }
