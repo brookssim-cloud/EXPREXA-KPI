@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-15f';
+  const APP_BUILD = '2026-12-15g';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -2087,9 +2087,17 @@
   // `sender` is passed when a worker with posting rights is the one doing
   // it, rather than a signed-in admin. Recorded either way so the board and
   // the admin list can always say who put a reminder up.
-  async function postAnnouncement({ text, workerIds, workerNames, sender, dueDate, alertDays, onWall }){
-    const times = annTimes({ dueDate, alertDays, tagged: (workerIds || []).length > 0 });
+  // permanent: a standing notice. It sits in the tagged workers' reminder box
+  // for good, with no Clear button, never on the wall and never as a pop-up,
+  // until an admin removes it. endAt is set far ahead so the lists still
+  // find it by the same query as everything else.
+  async function postAnnouncement({ text, workerIds, workerNames, sender, dueDate, alertDays, onWall, permanent }){
+    if(permanent){ dueDate = null; onWall = false; }
+    const times = permanent
+      ? { liveAt: new Date().toISOString(), endAt: '9999-12-31T00:00:00.000Z' }
+      : annTimes({ dueDate, alertDays, tagged: (workerIds || []).length > 0 });
     const rec = {
+      permanent: !!permanent,
       dueDate: dueDate || null, alertDays: dueDate ? Math.max(0, Math.floor(Number(alertDays) || 0)) : 0,
       onWall: onWall !== false, liveAt: times.liveAt, endAt: times.endAt,
       id: 'ann_' + uid(), text: String(text || '').trim(),
@@ -7285,7 +7293,11 @@
     return `<span style="display:inline-block;font-size:11.5px;font-weight:700;border-radius:999px;padding:2px 9px;margin-top:5px;
       ${hot ? 'background:#C0392B;color:#fff;' : 'background:#FDECEA;color:#A93226;'}">📅 ${escapeHtml(when)}</span>`;
   };
-  const remItemHtml = (a, i) => `
+  const remItemHtml = (a, i) => a.permanent ? `
+    <div style="${i ? 'border-top:1px solid #F3D9A4;padding-top:11px;margin-top:11px;' : ''}">
+      <div style="font-size:15px;font-weight:700;line-height:1.35;color:var(--ink);">📌 ${escapeHtml(a.text)}</div>
+      <div class="help" style="margin:4px 0 0;">Standing reminder${a.byName ? ' · from ' + escapeHtml(a.byName) : ''} · Peringatan tetap</div>
+    </div>` : `
     <div style="${i ? 'border-top:1px solid #F3D9A4;padding-top:11px;margin-top:11px;' : ''}">
       <div style="font-size:15px;font-weight:700;line-height:1.35;color:var(--ink);">${escapeHtml(a.text)}</div>
       ${remDueTag(a)}
@@ -7296,8 +7308,12 @@
     if(!host) return;
     const mine = await getMyReminders(worker.id);
     // Soonest due first; ones with no due date after, newest first.
-    mine.sort((a, b) => (a.dueDate || '9999') .localeCompare(b.dueDate || '9999') || String(b.at).localeCompare(String(a.at)));
+    // Permanent ones first (they are the house rules), then soonest due,
+    // then ones with no due date, newest first.
+    mine.sort((a, b) => (b.permanent ? 1 : 0) - (a.permanent ? 1 : 0)
+      || (a.dueDate || '9999').localeCompare(b.dueDate || '9999') || String(b.at).localeCompare(String(a.at)));
     if(!mine.length){ host.innerHTML = ''; return; }
+    const toClear = mine.filter(a => !a.permanent);
     host.innerHTML = `
       <div style="border-radius:14px;border:2px solid #E0A030;background:linear-gradient(135deg,#FFF6E0,#FFE9B8);
                   padding:12px 14px 14px;margin-bottom:6px;box-shadow:0 4px 14px rgba(224,160,48,.25);">
@@ -7305,7 +7321,7 @@
           <span class="rem-bell" style="font-size:22px;display:inline-block;">🔔</span>
           <div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:15px;color:#8A5A00;">
             ${mine.length} reminder${mine.length === 1 ? '' : 's'} for you
-            <div style="font-family:Inter,sans-serif;font-weight:500;font-size:11px;color:#8A5A00;opacity:.85;">Peringatan untuk anda · tap Clear once done</div></div>
+            <div style="font-family:Inter,sans-serif;font-weight:500;font-size:11px;color:#8A5A00;opacity:.85;">Peringatan untuk anda${toClear.length ? ' · tap Clear once done' : ''}</div></div>
         </div>
         ${mine.map(remItemHtml).join('')}
       </div>
@@ -7324,9 +7340,10 @@
     const key = 'perf_rem_seen_' + worker.id;
     let seenIds = [];
     try{ seenIds = JSON.parse(sessionStorage.getItem(key) || '[]'); }catch(e){}
-    const unseen = mine.filter(a => seenIds.indexOf(a.id) < 0);
+    // Permanent ones never pop up; they live in the box.
+    const unseen = toClear.filter(a => seenIds.indexOf(a.id) < 0);
     if(!unseen.length || document.getElementById('rem-pop')) return;
-    try{ sessionStorage.setItem(key, JSON.stringify(mine.map(a => a.id))); }catch(e){}
+    try{ sessionStorage.setItem(key, JSON.stringify(toClear.map(a => a.id))); }catch(e){}
     const ov = document.createElement('div');
     ov.id = 'rem-pop';
     ov.style.cssText = 'position:fixed;inset:0;z-index:960;background:rgba(15,23,42,.72);overflow:auto;padding:16px;display:flex;align-items:flex-start;justify-content:center;';
@@ -7334,10 +7351,10 @@
       <div style="background:#fff;border-radius:16px;max-width:420px;width:100%;margin-top:8vh;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.35);">
         <div style="background:#14213D;color:#fff;padding:16px 18px;display:flex;align-items:center;gap:10px;">
           <span class="rem-bell" style="font-size:28px;display:inline-block;">🔔</span>
-          <div><div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:17px;">You have ${mine.length} reminder${mine.length === 1 ? '' : 's'}</div>
-          <div style="font-size:12px;color:#F2A93B;">Anda ada ${mine.length} peringatan</div></div>
+          <div><div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:17px;">You have ${toClear.length} reminder${toClear.length === 1 ? '' : 's'}</div>
+          <div style="font-size:12px;color:#F2A93B;">Anda ada ${toClear.length} peringatan</div></div>
         </div>
-        <div style="padding:14px 18px 6px;" id="rem-pop-list">${mine.map(remItemHtml).join('')}</div>
+        <div style="padding:14px 18px 6px;" id="rem-pop-list">${toClear.map(remItemHtml).join('')}</div>
         <div style="padding:10px 18px 16px;">
           <button class="btn btn-ghost btn-block" id="rem-pop-later">OK, I've seen it · Saya sudah lihat</button>
           <div class="help" style="margin:6px 0 0;text-align:center;">They stay at the top of your page until you clear them.</div>
@@ -10213,7 +10230,10 @@
             </select></div>
         </div>
         <div class="help" id="rem-when" style="margin-top:-2px;">No due date: it goes up straight away.</div>
-        <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin:4px 0 12px;cursor:pointer;">
+        <label style="display:flex;gap:8px;align-items:flex-start;font-size:13px;margin:4px 0 6px;cursor:pointer;">
+          <input type="checkbox" id="rem-perm" style="width:auto;margin-top:3px;"> <span>📌 Permanent reminder
+          <span style="color:var(--muted);font-size:11.5px;display:block;">Stays in the people's reminder box for good, with no Clear button, until you remove it here. Not on the wall display and no pop-up. For standing rules, e.g. "Wear your safety vest at the ramp at all times".</span></span></label>
+        <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin:4px 0 12px;cursor:pointer;" id="rem-wall-row">
           <input type="checkbox" id="rem-wall" checked style="width:auto;"> Show on the wall display
           <span style="color:var(--muted);font-size:11.5px;">(untick: only the people tagged see it, on their own page)</span></label>
         <button class="btn btn-primary btn-block" id="rem-post">Post reminder</button>
@@ -10240,7 +10260,9 @@
             const st = annStatus(a);
             const people = annPeople(a);
             const doneN = people.filter(p => p.clearedAt).length;
-            const pill = st === 'scheduled'
+            const pill = a.permanent && st === 'live'
+              ? `<span class="badge" style="background:#14213D;color:#fff;">📌 Permanent</span>`
+              : st === 'scheduled'
               ? `<span class="badge" style="background:#EEF2FF;color:#4338CA;">Scheduled &middot; goes up ${escapeHtml(annStamp(a.liveAt))}</span>`
               : st === 'completed'
               ? `<span class="badge badge-achieved">Completed</span>`
@@ -10275,7 +10297,7 @@
                   : '<div class="help">Nobody tagged.</div>'}
               </div>
               ${st === 'live' || st === 'scheduled'
-                ? `<button class="btn btn-ghost btn-sm" data-rem-clear="${a.id}" style="margin-top:9px;">${st === 'scheduled' ? 'Cancel' : 'Clear from board'}</button>`
+                ? `<button class="btn btn-ghost btn-sm" data-rem-clear="${a.id}" style="margin-top:9px;">${st === 'scheduled' ? 'Cancel' : a.permanent ? 'Remove permanent reminder' : 'Clear from board'}</button>`
                 : `<button class="btn btn-ghost btn-sm" data-rem-dismiss="${a.id}" style="margin-top:9px;">Remove from this list</button>`}
             </div>`; }).join('')
           : '<div class="empty">No reminders.</div>'}</div>
@@ -10296,6 +10318,14 @@
         : `Goes up on ${fmtDayMY(from)} · due ${fmtDayMY(d)}. Until then it waits here as Scheduled.`;
     };
     dueEl.oninput = alertEl.onchange = showWhen;
+    const permEl = document.getElementById('rem-perm');
+    permEl.onchange = () => {
+      const on = permEl.checked;
+      dueEl.disabled = on; document.getElementById('rem-wall').disabled = on;
+      if(on){ alertEl.disabled = true; document.getElementById('rem-when').textContent = 'Permanent: goes up straight away and stays until you remove it.'; }
+      else { showWhen(); }
+      document.getElementById('rem-wall-row').style.opacity = on ? .45 : 1;
+    };
     document.getElementById('rem-open').onclick = () => openWallDisplay();
     document.getElementById('rem-nudge').onclick = async function(){
       const onWall = live.filter(annWallLive);
@@ -10319,7 +10349,8 @@
       if(picked.length === 0){
         msg.textContent = 'Tag at least one person, or press "Tag everyone".'; return;
       }
-      const dueDate = document.getElementById('rem-due').value || null;
+      const permanent = document.getElementById('rem-perm').checked;
+      const dueDate = permanent ? null : (document.getElementById('rem-due').value || null);
       if(dueDate && dueDate < todayStr()){ msg.textContent = 'The due date has already passed.'; return; }
       this.disabled = true; this.textContent = 'Posting…';
       const rec = await postAnnouncement({
@@ -10327,7 +10358,8 @@
         workerIds: picked.map(p => p.id),
         workerNames: picked.map(p => p.name).filter(Boolean),
         dueDate, alertDays: dueDate ? Number(document.getElementById('rem-alert').value) : 0,
-        onWall: document.getElementById('rem-wall').checked
+        onWall: document.getElementById('rem-wall').checked,
+        permanent
       });
       this.disabled = false; this.textContent = 'Post reminder';
       if(rec){ renderReminders(); }
