@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-15b';
+  const APP_BUILD = '2026-12-15c';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -3997,34 +3997,31 @@
 
   // ---- Demerits ----
   // An admin lodges a demerit for conduct; each one takes a fixed number of
-  // points off the worker's balance only. It is a 'redeemed'-type entry, like
-  // a Hell Mode give-up, so points earned, the season score and rankings do
-  // not move. Removing a demerit puts the points back with an opposite entry,
-  // so the ledger keeps both sides on record. Neither counts as a reward.
+  // points off the worker as a negative 'earned' entry, so their points
+  // ranking and their balance both drop. The performance Score (completion,
+  // quality and so on) is worked out from tasks, not points, so it does not
+  // move. Removing a demerit puts the points back with an opposite entry, so
+  // the ledger keeps both sides on record. Neither counts as a reward.
   const K_DEMERITS = 'perf-demerits';
   const DEMERIT_POINTS = 5;
   async function getDemerits(){ return getList(K_DEMERITS); }
   async function lodgeDemerit(workerId, reason, date){
     const id = uid(), at = new Date().toISOString();
-    const ok = await appendLedger([{ id: 'dm-' + id, workerId, type: 'redeemed', points: DEMERIT_POINTS,
+    const ok = await appendLedger([{ id: 'dm-' + id, workerId, type: 'earned', points: -DEMERIT_POINTS,
       note: 'Demerit — ' + reason, date: todayStr(), at, kind: 'demerit', demeritId: id }]);
     if(ok === false) return false;
     const all = await getDemerits();
     all.push({ id, workerId, reason, date: date || todayStr(), points: DEMERIT_POINTS, loggedAt: at, by: currentAdminName() || 'admin' });
-    if(!(await setList(K_DEMERITS, all))) return false;
-    await recomputeAndPublishScores();
-    return true;
+    return await setList(K_DEMERITS, all);
   }
   async function removeDemerit(id){
     const all = await getDemerits();
     const d = all.find(x => x.id === id);
     if(!d) return true;
-    const ok = await appendLedger([{ id: 'dm-undo-' + id, workerId: d.workerId, type: 'redeemed', points: -(Number(d.points) || DEMERIT_POINTS),
+    const ok = await appendLedger([{ id: 'dm-undo-' + id, workerId: d.workerId, type: 'earned', points: Number(d.points) || DEMERIT_POINTS,
       note: 'Demerit removed — ' + d.reason, date: todayStr(), at: d.loggedAt || new Date().toISOString(), kind: 'demerit-undo', demeritId: id }]);
     if(ok === false) return false;
-    if(!(await setList(K_DEMERITS, all.filter(x => x.id !== id)))) return false;
-    await recomputeAndPublishScores();
-    return true;
+    return await setList(K_DEMERITS, all.filter(x => x.id !== id));
   }
 
   // ---- Fail counts cache ----
@@ -4694,11 +4691,11 @@
       if(!mine.length){ el.innerHTML = ''; return; }
       const off = mine.reduce((n,d) => n + (Number(d.points) || DEMERIT_POINTS), 0);
       el.innerHTML = `<details style="margin:10px 0 0;padding:10px 12px;border-radius:10px;background:#FDF2F1;border:1px solid #F2C4BE;">
-        <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:#A93226;">⚠️ ${mine.length} demerit${mine.length===1?'':'s'} · −${off} pts from balance
+        <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:#A93226;">⚠️ ${mine.length} demerit${mine.length===1?'':'s'} · −${off} pts
           <span style="font-weight:500;color:#A93226;opacity:.8;"> · Demerit · tap to see</span></summary>
         ${mine.map(d => `<div style="padding:6px 0 0;margin-top:6px;border-top:1px solid #F2C4BE;font-size:12px;color:var(--ink);">
           ${escapeHtml(d.reason)}<div style="font-size:10.5px;color:var(--muted);">${d.date || ''} · −${Number(d.points)||DEMERIT_POINTS} pts</div></div>`).join('')}
-        <div style="font-size:10.5px;color:var(--muted);margin-top:6px;">Your score and ranking are not affected. Think it's wrong? Speak to admin.</div>
+        <div style="font-size:10.5px;color:var(--muted);margin-top:6px;">Each demerit takes ${DEMERIT_POINTS} points off your points and ranking. Think it's wrong? Speak to admin.</div>
       </details>`;
     }catch(e){ el.innerHTML = ''; }
   }
@@ -11997,7 +11994,7 @@
         host.innerHTML = `
           <div style="margin-top:8px;padding:12px;background:#FDF2F1;border:1px solid #F2C4BE;border-radius:8px;">
             <div class="eyebrow" style="margin-bottom:4px;color:var(--red);">Lodge a demerit · −${DEMERIT_POINTS} points</div>
-            <div class="help">Each demerit takes ${DEMERIT_POINTS} points off ${escapeHtml(w.name || 'this worker')}'s balance straight away (points they can spend on rewards). Their points earned, score and ranking do not change. It shows in their points history with the reason.</div>
+            <div class="help">Each demerit takes ${DEMERIT_POINTS} points off ${escapeHtml(w.name || 'this worker')} straight away: their points ranking and balance both drop. Their performance Score is not affected. They see it, with the reason, under their points balance.</div>
             <div class="field" style="margin-bottom:8px;"><label style="font-size:11px;">Reason</label><input type="text" id="dm-reason-${workerId}" placeholder="e.g. Late to report for duty without notice"></div>
             <div class="field" style="margin-bottom:8px;"><label style="font-size:11px;">Date it happened</label><input type="date" id="dm-date-${workerId}" value="${todayStr()}"></div>
             <button class="btn btn-red btn-block" data-dm-add="${workerId}">Lodge demerit (−${DEMERIT_POINTS} pts)</button>
@@ -12021,7 +12018,7 @@
           const date = document.getElementById('dm-date-'+workerId).value;
           const msg = document.getElementById('dm-msg-'+workerId);
           if(!reason){ msg.style.color='var(--red)'; msg.textContent='Write the reason for the demerit.'; return; }
-          if(!confirm(`Lodge a demerit for ${w.name}?\n\n${reason}\n\n${DEMERIT_POINTS} points come off their balance straight away.`)) return;
+          if(!confirm(`Lodge a demerit for ${w.name}?\n\n${reason}\n\n${DEMERIT_POINTS} points come off straight away.`)) return;
           this.disabled = true; this.textContent = 'Lodging…';
           const ok = await lodgeDemerit(workerId, reason, date);
           if(ok){ demerits = await getDemerits(); drawWorkerList(); }
