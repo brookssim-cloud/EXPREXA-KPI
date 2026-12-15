@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-15d';
+  const APP_BUILD = '2026-12-15e';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -2024,23 +2024,74 @@
   // signal there is, and a shift is long enough.
   const ANN_UNTAGGED_HOURS = 12;
   const ANN_RING_EVERY_MS = 60 * 60 * 1000;   // wall rings again for anything still open
+  // A reminder can carry a due date. It then goes up a set number of days
+  // before that date (liveAt) rather than straight away, and stays until
+  // cleared, coming off by itself at endAt: ${ANN_MAX_DAYS} days after it
+  // went up, or a day after the due date if that is later. Both times are
+  // stored on the record, and the lists query on endAt, so a reminder posted
+  // a month ahead is still found when its day comes. Records from before
+  // this change have neither; their times are worked out from `at` as before.
+  // onWall:false keeps a reminder off the office screen: the people tagged
+  // still get it on their own page and still clear it there.
+  const ANN_LEGACY_UNTIL = '2026-12-26';   // after this no record lacks endAt
+  const annLiveAt = a => new Date(a.liveAt || a.at).getTime();
+  const annEndAt = a => {
+    if(a.endAt) return new Date(a.endAt).getTime();
+    const t = new Date(a.at).getTime();
+    return t + ((a.workerIds || []).length ? ANN_MAX_DAYS * 24 : ANN_UNTAGGED_HOURS) * 3600 * 1000;
+  };
+  const annIsScheduled = a => !!a && !a.clearedAt && Date.now() < annLiveAt(a);
+  const annOnWall = a => !!a && a.onWall !== false;
   const annIsLive = a => {
     if(!a || a.clearedAt) return false;
-    const t = new Date(a.at).getTime();
-    if(isNaN(t)) return false;
-    const age = Date.now() - t;
-    const ids = a.workerIds || [];
-    if(!ids.length) return age < ANN_UNTAGGED_HOURS * 3600 * 1000;
+    const start = annLiveAt(a), end = annEndAt(a);
+    if(isNaN(start) || isNaN(end)) return false;
+    const now = Date.now();
+    if(now < start || now >= end) return false;
     // Everyone tagged has ticked it off: done, whatever the clock says.
+    const ids = a.workerIds || [];
     const by = a.clearedBy || {};
-    if(ids.every(id => !!by[id])) return false;
-    return age < ANN_MAX_DAYS * 24 * 3600 * 1000;
+    if(ids.length && ids.every(id => !!by[id])) return false;
+    return true;
   };
+  const annWallLive = a => annIsLive(a) && annOnWall(a);
+  // Start of a Malaysian calendar day, and its last moment.
+  const myDayStart = d => new Date(d + 'T00:00:00+08:00').getTime();
+  const myDayEnd = d => new Date(d + 'T23:59:59+08:00').getTime();
+  function annTimes({ dueDate, alertDays, tagged }){
+    const now = Date.now();
+    let live = now, end;
+    if(dueDate){
+      const before = Math.max(0, Math.floor(Number(alertDays) || 0));
+      live = Math.max(now, myDayStart(addDaysMY(dueDate, -before)));
+      end = tagged ? Math.max(live + ANN_MAX_DAYS * 864e5, myDayEnd(dueDate) + 864e5) : myDayEnd(dueDate) + 1000;
+    } else {
+      end = live + (tagged ? ANN_MAX_DAYS * 24 : ANN_UNTAGGED_HOURS) * 3600 * 1000;
+    }
+    return { liveAt: new Date(live).toISOString(), endAt: new Date(end).toISOString() };
+  }
+  // Recent records by endAt, plus (for a few days after this change) the
+  // older ones that only have `at`.
+  async function annRecent(cutoffMs){
+    const cutoff = new Date(cutoffMs).toISOString();
+    const out = new Map();
+    const snap = await db.collection(ANN_COLLECTION).where('endAt','>=', cutoff).get();
+    snap.docs.forEach(d => out.set(d.id, d.data()));
+    if(todayStr() <= ANN_LEGACY_UNTIL){
+      const old = await db.collection(ANN_COLLECTION)
+        .where('at','>=', new Date(Date.now() - ANN_ADMIN_HOURS * 3600 * 1000).toISOString()).get();
+      old.docs.forEach(d => { const a = d.data(); if(!a.endAt && annEndAt(a) >= cutoffMs) out.set(d.id, a); });
+    }
+    return [...out.values()];
+  }
   // `sender` is passed when a worker with posting rights is the one doing
   // it, rather than a signed-in admin. Recorded either way so the board and
   // the admin list can always say who put a reminder up.
-  async function postAnnouncement({ text, workerIds, workerNames, sender }){
+  async function postAnnouncement({ text, workerIds, workerNames, sender, dueDate, alertDays, onWall }){
+    const times = annTimes({ dueDate, alertDays, tagged: (workerIds || []).length > 0 });
     const rec = {
+      dueDate: dueDate || null, alertDays: dueDate ? Math.max(0, Math.floor(Number(alertDays) || 0)) : 0,
+      onWall: onWall !== false, liveAt: times.liveAt, endAt: times.endAt,
       id: 'ann_' + uid(), text: String(text || '').trim(),
       workerIds: workerIds || [], workerNames: workerNames || [],
       byId: sender ? sender.id : ((CURRENT_ADMIN && CURRENT_ADMIN.id) || ''),
@@ -2063,10 +2114,8 @@
   // Everything a worker with posting rights put up recently, so they can see
   // whether it has been actioned. Read-only: there is no clearing from here.
   async function getRemindersPostedBy(workerId){
-    const cutoff = new Date(Date.now() - ANN_ADMIN_HOURS * 3600 * 1000).toISOString();
     try{
-      const snap = await db.collection(ANN_COLLECTION).where('at','>=', cutoff).get();
-      return snap.docs.map(d=>d.data())
+      return (await annRecent(Date.now() - 48 * 3600 * 1000))
         // Once an admin has taken it off the board it stops being the
         // poster's business, so it comes off their list too. Until then it
         // stays, whether it is still up or has run out its time — a reminder
@@ -2115,6 +2164,7 @@
     if(!a) return 'live';
     if(annAllCleared(a)) return 'completed';
     if(a.clearedAt) return 'closed';
+    if(annIsScheduled(a)) return 'scheduled';
     if(!annIsLive(a)) return 'expired';
     return 'live';
   }
@@ -2190,10 +2240,10 @@
   // the exact moment it was completed — which is the moment they most want
   // to see it.
   async function getAdminAnnouncements(){
-    const cutoff = new Date(Date.now() - ANN_ADMIN_HOURS * 3600 * 1000).toISOString();
     try{
-      const snap = await db.collection(ANN_COLLECTION).where('at','>=', cutoff).get();
-      return snap.docs.map(d=>d.data())
+      // Scheduled ones (still to go up), live ones, and anything that ended
+      // in the last two days so a finished reminder can still be looked at.
+      return (await annRecent(Date.now() - 48 * 3600 * 1000))
         .filter(a => !a.dismissedAt)
         .sort((a,b)=> String(b.at).localeCompare(String(a.at)));
     }catch(e){ console.error('Could not read reminders:', e); return []; }
@@ -2207,14 +2257,30 @@
   // instead of being shown. It is bounded by age instead, and what counts as
   // live is worked out here.
   function watchAnnouncements(cb){
-    const cutoff = new Date(Date.now() - ANN_LIFE_HOURS * 3600 * 1000).toISOString();
+    // Two listeners for the few days old records without endAt are about;
+    // their results are merged by id.
+    const parts = { cur: new Map(), old: new Map() };
+    // Wait until every listener has delivered its first batch, so the wall's
+    // first paint sees everything at once and does not announce old ones.
+    const want = todayStr() <= ANN_LEGACY_UNTIL ? 2 : 1, got = new Set();
+    const emit = (k) => {
+      got.add(k); if(got.size < want) return;
+      const m = new Map(parts.old); parts.cur.forEach((v, k) => m.set(k, v));
+      cb([...m.values()].sort((a,b)=> String(b.at).localeCompare(String(a.at))));
+    };
+    const unsubs = [];
     try{
-      return db.collection(ANN_COLLECTION).where('at','>=', cutoff)
-        .onSnapshot(snap => {
-          cb(snap.docs.map(d=>d.data())
-            .sort((a,b)=> String(b.at).localeCompare(String(a.at))));
-        }, err => console.error('Reminder listener error:', err));
-    }catch(e){ console.error('Could not watch reminders:', e); return () => {}; }
+      unsubs.push(db.collection(ANN_COLLECTION).where('endAt','>=', new Date(Date.now() - 3600 * 1000).toISOString())
+        .onSnapshot(snap => { parts.cur = new Map(snap.docs.map(d => [d.id, d.data()])); emit('cur'); },
+          err => console.error('Reminder listener error:', err)));
+      if(todayStr() <= ANN_LEGACY_UNTIL){
+        const cutoff = new Date(Date.now() - ANN_LIFE_HOURS * 3600 * 1000).toISOString();
+        unsubs.push(db.collection(ANN_COLLECTION).where('at','>=', cutoff)
+          .onSnapshot(snap => { parts.old = new Map(snap.docs.filter(d => !d.data().endAt).map(d => [d.id, d.data()])); emit('old'); },
+            err => console.error('Reminder listener error:', err)));
+      }
+    }catch(e){ console.error('Could not watch reminders:', e); }
+    return () => unsubs.forEach(u => { try{ u(); }catch(e){} });
   }
   // Reminders still waiting on this particular worker.
   async function getMyReminders(workerId){
@@ -7215,7 +7281,7 @@
         ${mine.map((a, i) => `
           <div style="${i ? 'border-top:1px solid var(--line);padding-top:11px;margin-top:11px;' : ''}">
             <div style="font-size:14px;font-weight:600;line-height:1.35;">${escapeHtml(a.text)}</div>
-            <div class="help" style="margin-top:3px;">${escapeHtml(annWhen(a.at))}${
+            <div class="help" style="margin-top:3px;">${a.dueDate ? `<strong style="color:var(--red);">Due ${escapeHtml(fmtDayMY(a.dueDate))}</strong> · ` : ''}${escapeHtml(annWhen(a.liveAt || a.at))}${
               a.byName ? ' · ' + escapeHtml(a.byName) : ''}</div>
             <button class="btn btn-amber btn-sm" data-rem-done="${a.id}" style="margin-top:8px;">Clear</button>
           </div>`).join('')}
@@ -10055,10 +10121,11 @@
     el.innerHTML = `
       <div class="card" style="margin-bottom:14px;">
         <h3>Post a reminder</h3>
-        <div class="help">It goes straight to the wall display with a chime and stays there
-          until everyone you tag has cleared it, so a notice for a job later in the week is
-          still up when it matters. You can take it off sooner, and anything nobody clears
-          comes off by itself after ${ANN_MAX_DAYS} days. Nobody has to submit or approve
+        <div class="help">It goes up on the wall display with a chime, and on the page of each
+          person you tag, and stays until everyone tagged has cleared it. Give it a due date and
+          it can wait and go up a set time before that date instead. You can take it off sooner,
+          and anything nobody clears comes off by itself after ${ANN_MAX_DAYS} days (or a day
+          after the due date, if that is later). Nobody has to submit or approve
           anything — it is an announcement, not a task.</div>
         <div class="field"><label>Reminder</label>
           <textarea id="rem-text" rows="3" maxlength="300"
@@ -10077,7 +10144,22 @@
             <button class="btn btn-ghost btn-sm" id="rem-none" type="button">Clear all</button>
           </div>
         </div>
-        <button class="btn btn-primary btn-block" id="rem-post">Post to the wall display</button>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div class="field" style="margin-bottom:8px;"><label>Due date <span style="font-weight:500;color:var(--muted);">(optional)</span></label>
+            <input type="date" id="rem-due"></div>
+          <div class="field" style="margin-bottom:8px;"><label>Alert from</label>
+            <select id="rem-alert" disabled>
+              <option value="0">On the due date</option><option value="1">1 day before</option>
+              <option value="2">2 days before</option><option value="3">3 days before</option>
+              <option value="5">5 days before</option><option value="7">1 week before</option>
+              <option value="14">2 weeks before</option><option value="30">1 month before</option>
+            </select></div>
+        </div>
+        <div class="help" id="rem-when" style="margin-top:-2px;">No due date: it goes up straight away.</div>
+        <label style="display:flex;gap:8px;align-items:center;font-size:13px;margin:4px 0 12px;cursor:pointer;">
+          <input type="checkbox" id="rem-wall" checked style="width:auto;"> Show on the wall display
+          <span style="color:var(--muted);font-size:11.5px;">(untick: only the people tagged see it, on their own page)</span></label>
+        <button class="btn btn-primary btn-block" id="rem-post">Post reminder</button>
         <div id="rem-msg" style="margin-top:8px;font-size:12.5px;"></div>
       </div>
 
@@ -10087,7 +10169,7 @@
           and sounds a horn whenever a reminder is posted from anywhere. Press Escape to leave.</div>
         <button class="btn btn-amber btn-block" id="rem-open">Open wall display</button>
         <button class="btn btn-ghost btn-block" id="rem-nudge" style="margin-top:8px;"
-          ${live.filter(annIsLive).length ? '' : 'disabled'}>🔔 Nudge — ring every reminder on the TV again</button>
+          ${live.filter(annWallLive).length ? '' : 'disabled'}>🔔 Nudge — ring every reminder on the TV again</button>
         <div id="rem-nudge-msg" style="margin-top:6px;font-size:12.5px;"></div>
       </div>
 
@@ -10101,14 +10183,16 @@
             const st = annStatus(a);
             const people = annPeople(a);
             const doneN = people.filter(p => p.clearedAt).length;
-            const pill = st === 'completed'
+            const pill = st === 'scheduled'
+              ? `<span class="badge" style="background:#EEF2FF;color:#4338CA;">Scheduled &middot; goes up ${escapeHtml(annStamp(a.liveAt))}</span>`
+              : st === 'completed'
               ? `<span class="badge badge-achieved">Completed</span>`
               : st === 'closed'
                 ? `<span class="badge">Cleared by ${escapeHtml(a.clearedByAdmin || 'admin')}</span>`
                 : st === 'expired'
                   ? `<span class="badge badge-rejected">Came off after ${ANN_MAX_DAYS} days &middot;
                       ${doneN}/${people.length} cleared</span>`
-                  : `<span class="badge badge-pending">On the board &middot; ${doneN}/${people.length} cleared</span>`;
+                  : `<span class="badge badge-pending">${annOnWall(a) ? 'On the board' : 'Up for the people tagged'} &middot; ${doneN}/${people.length} cleared</span>`;
             return `
             <div style="padding:12px 0;border-top:1px solid var(--line);">
               <div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start;">
@@ -10116,7 +10200,9 @@
                 <div style="flex-shrink:0;">${pill}</div>
               </div>
               <div class="help" style="margin-top:3px;">posted ${escapeHtml(annWhen(a.at))}${
-                a.byName ? ' by ' + escapeHtml(a.byName) : ''}</div>
+                a.byName ? ' by ' + escapeHtml(a.byName) : ''}${
+                a.dueDate ? ` &middot; <strong style="color:var(--ink);">due ${escapeHtml(fmtDayMY(a.dueDate))}</strong>` : ''}${
+                annOnWall(a) ? '' : ' &middot; not on the wall display'}</div>
               <div style="margin-top:8px;display:grid;gap:4px;
                           grid-template-columns:repeat(auto-fill,minmax(230px,1fr));">
                 ${people.length ? people.map(p => `
@@ -10131,8 +10217,8 @@
                   </div>`).join('')
                   : '<div class="help">Nobody tagged.</div>'}
               </div>
-              ${st === 'live'
-                ? `<button class="btn btn-ghost btn-sm" data-rem-clear="${a.id}" style="margin-top:9px;">Clear from board</button>`
+              ${st === 'live' || st === 'scheduled'
+                ? `<button class="btn btn-ghost btn-sm" data-rem-clear="${a.id}" style="margin-top:9px;">${st === 'scheduled' ? 'Cancel' : 'Clear from board'}</button>`
                 : `<button class="btn btn-ghost btn-sm" data-rem-dismiss="${a.id}" style="margin-top:9px;">Remove from this list</button>`}
             </div>`; }).join('')
           : '<div class="empty">No reminders.</div>'}</div>
@@ -10141,9 +10227,21 @@
     // Same type-a-name picker the workers use: type, pick from the list,
     // and each pick becomes a chip. Only names picked from the list get in.
     const tagger = mountTagPicker('rem', sorted);
+    const dueEl = document.getElementById('rem-due'), alertEl = document.getElementById('rem-alert');
+    dueEl.min = todayStr();
+    const showWhen = () => {
+      const d = dueEl.value, w = document.getElementById('rem-when');
+      alertEl.disabled = !d;
+      if(!d){ w.textContent = 'No due date: it goes up straight away.'; return; }
+      const from = addDaysMY(d, -Number(alertEl.value || 0));
+      w.textContent = from <= todayStr()
+        ? `Goes up straight away · due ${fmtDayMY(d)}.`
+        : `Goes up on ${fmtDayMY(from)} · due ${fmtDayMY(d)}. Until then it waits here as Scheduled.`;
+    };
+    dueEl.oninput = alertEl.onchange = showWhen;
     document.getElementById('rem-open').onclick = () => openWallDisplay();
     document.getElementById('rem-nudge').onclick = async function(){
-      const onWall = live.filter(annIsLive);
+      const onWall = live.filter(annWallLive);
       const m = document.getElementById('rem-nudge-msg');
       if(!onWall.length){ m.style.color = 'var(--muted)'; m.textContent = 'Nothing on the wall to ring.'; return; }
       this.disabled = true; this.textContent = 'Nudging…';
@@ -10164,13 +10262,17 @@
       if(picked.length === 0){
         msg.textContent = 'Tag at least one person, or press "Tag everyone".'; return;
       }
+      const dueDate = document.getElementById('rem-due').value || null;
+      if(dueDate && dueDate < todayStr()){ msg.textContent = 'The due date has already passed.'; return; }
       this.disabled = true; this.textContent = 'Posting…';
       const rec = await postAnnouncement({
         text,
         workerIds: picked.map(p => p.id),
-        workerNames: picked.map(p => p.name).filter(Boolean)
+        workerNames: picked.map(p => p.name).filter(Boolean),
+        dueDate, alertDays: dueDate ? Number(document.getElementById('rem-alert').value) : 0,
+        onWall: document.getElementById('rem-wall').checked
       });
-      this.disabled = false; this.textContent = 'Post to the wall display';
+      this.disabled = false; this.textContent = 'Post reminder';
       if(rec){ renderReminders(); }
       else { msg.textContent = 'Could not post that — try again.'; }
     };
@@ -10203,6 +10305,12 @@
     return day + ', ' + time;
   }
 
+  // "Fri 18 Dec" for a YYYY-MM-DD date.
+  function fmtDayMY(d){
+    const t = new Date(d + 'T12:00:00+08:00');
+    if(isNaN(t.getTime())) return d || '';
+    return t.toLocaleDateString('en-GB', { weekday:'short', day:'numeric', month:'short', timeZone:'Asia/Kuala_Lumpur' });
+  }
   function annWhen(iso){
     const d = new Date(iso);
     if(isNaN(d.getTime())) return '';
@@ -10599,7 +10707,8 @@
     const rungHour = new Map();      // ann id -> last full hour rung for
     const nudgeSeen = new Map();     // ann id -> last nudge stamp seen
     let nudgeQueue = [], nudgeTimer = null, nudgePlaying = false;
-    const hoursOpen = a => Math.floor((Date.now() - new Date(a.at).getTime()) / ANN_RING_EVERY_MS);
+    const hoursOpen = a => Math.floor((Date.now() - annLiveAt(a)) / ANN_RING_EVERY_MS);
+    let lastList = [];
     const PER_PAGE = 8;   // an upper bound — the page holds only as many as fit at a readable size
 
     const el = document.createElement('div');
@@ -10736,7 +10845,7 @@
           <div class="wd-text">${escapeHtml(a.text)}</div>
           <div class="wd-who">${waiting.length
             ? escapeHtml(waiting.join(' · ')) : 'EVERYONE'}</div>
-          <div class="wd-meta">${escapeHtml(annWhen(a.at))}${
+          <div class="wd-meta">${a.dueDate ? `<span style="color:#ff6b6b;font-weight:700;">DUE ${escapeHtml(fmtDayMY(a.dueDate)).toUpperCase()}</span> · ` : ''}${escapeHtml(annWhen(a.liveAt || a.at))}${
             a.byName ? ' · ' + escapeHtml(a.byName) : ''}${
             done > 0 ? ' · ' + done + ' done' : ''}</div>
         </div>`;
@@ -10815,7 +10924,8 @@
     }
 
     function onData(list){
-      const live = list.filter(annIsLive);
+      lastList = list;
+      const live = list.filter(annWallLive);
       // Who has cleared what, so a new tick can be spotted between updates.
       const clears = [];
       list.forEach(a => {
@@ -10890,7 +11000,10 @@
     // Redraw every half minute so "20 min ago" keeps counting up and an
     // reminder that has aged out leaves the board. No reads.
     pageTimer = setInterval(() => {
-      items = items.filter(annIsLive);
+      // A scheduled reminder whose time has come goes up with the same
+      // fanfare as a freshly posted one.
+      if(lastList.some(a => annWallLive(a) && !seen.has(a.id))){ onData(lastList); return; }
+      items = items.filter(annWallLive);
       if(ringHourly()) return;       // the takeover repaints when it folds away
       pageStart = nextStart;
       paint();
