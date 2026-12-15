@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-15i';
+  const APP_BUILD = '2026-12-15l';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -6820,10 +6820,13 @@
   // PIN is checked here in the page, so what this remembers is the choice
   // to skip that check on this device, not a secret.
   const WSESSION_KEY = 'perf_worker_session';
+  // "Keep me signed in" is gone: a worker is signed out once the app has
+  // sat in the background for WORKER_IDLE_MIN minutes (see below), so a
+  // sign-in kept on the device for good would defeat it. Any kept one
+  // from before is dropped here.
   function readWorkerSession(){
-    try{
-      return localStorage.getItem(WSESSION_KEY) || sessionStorage.getItem(WSESSION_KEY) || '';
-    }catch(e){ return ''; }
+    try{ localStorage.removeItem(WSESSION_KEY); }catch(e){}
+    try{ return sessionStorage.getItem(WSESSION_KEY) || ''; }catch(e){ return ''; }
   }
   function saveWorkerSession(id, keepSignedIn){
     try{
@@ -6851,6 +6854,50 @@
   // #worker still works and always will: the 7am job opens it, and it is
   // in links and bookmarks already.
   const isAdminRoute = m => m === 'admin';
+
+  // ---- Sign workers out after time in the background ----
+  // When the app goes to the background (home button, another app, screen
+  // off) the time is noted. Coming back after more than WORKER_IDLE_MIN
+  // minutes signs the worker out and shows the sign-in screen, so a phone
+  // left lying around, or handed to someone else, does not stay open in a
+  // worker's name. The admin side and an open wall display are left alone.
+  const WORKER_IDLE_MIN = 60;
+  const WHIDE_KEY = 'perf_w_hidden_at';
+  function workerIdleCheck(){
+    let t = 0;
+    try{ t = Number(sessionStorage.getItem(WHIDE_KEY)) || 0; sessionStorage.removeItem(WHIDE_KEY); }catch(e){}
+    if(!t) return false;
+    if(isAdminRoute(parseHash().mode)) return false;
+    try{ if(sessionStorage.getItem('perf_wall_open')) return false; }catch(e){}
+    if(Date.now() - t < WORKER_IDLE_MIN * 60 * 1000) return false;
+    if(!authedWorkers.size && !readWorkerSession()) return false;
+    authedWorkers.clear();
+    clearWorkerSession();
+    try{ sessionStorage.setItem('perf_w_timedout', '1'); }catch(e){}
+    document.querySelectorAll('#rem-pop').forEach(x => x.remove());
+    try{ history.replaceState(null, '', location.pathname + location.search); }catch(e){}
+    renderWorkerPortal();
+    return true;
+  }
+  document.addEventListener('visibilitychange', () => {
+    if(document.hidden){ try{ sessionStorage.setItem(WHIDE_KEY, String(Date.now())); }catch(e){} }
+    else workerIdleCheck();
+  });
+  window.addEventListener('pageshow', () => { if(!document.hidden) workerIdleCheck(); });
+  // A phone that dropped the page while it was away reloads it on return:
+  // the stamp is still there, so check before the first screen is drawn.
+  if(!isAdminRoute(hashParams.mode)){
+    try{
+      const t = Number(sessionStorage.getItem(WHIDE_KEY)) || 0;
+      sessionStorage.removeItem(WHIDE_KEY);
+      if(t && Date.now() - t >= WORKER_IDLE_MIN * 60 * 1000 && !sessionStorage.getItem('perf_wall_open')
+         && sessionStorage.getItem(WSESSION_KEY)){
+        clearWorkerSession();
+        sessionStorage.setItem('perf_w_timedout', '1');
+        history.replaceState(null, '', location.pathname + location.search);
+      }
+    }catch(e){}
+  }
   if(isAdminRoute(hashParams.mode)){
     renderAdmin();
   } else {
@@ -6954,15 +7001,18 @@
       </div>
       <div class="field"><label>Your PIN / password</label>
         <input type="password" id="wp-pass" inputmode="numeric" placeholder="••••"></div>
-      <label style="display:flex;align-items:center;gap:9px;font-size:12.5px;
-        color:var(--muted);margin:0 0 14px;cursor:pointer;line-height:1.5;">
-        <input type="checkbox" id="wp-keep" style="width:16px;height:16px;
-          accent-color:var(--ink);margin:0;flex:0 0 auto;">
-        Keep me signed in on this device
-      </label>
       <button class="btn btn-primary btn-block" id="wp-login">Log In</button>
       <div id="wp-msg" style="margin-top:9px;font-size:12.5px;"></div>
     `;
+    try{
+      if(sessionStorage.getItem('perf_w_timedout')){
+        sessionStorage.removeItem('perf_w_timedout');
+        const m = document.getElementById('wp-msg');
+        m.style.color = 'var(--amber-dark)';
+        m.innerHTML = `🔒 You were signed out after 1 hour away. Please sign in again.<br>
+          <span style="color:var(--muted);">Anda telah dilog keluar selepas 1 jam. Sila log masuk semula.</span>`;
+      }
+    }catch(e){}
 
     const nameInput = document.getElementById('wp-name');
     const hits      = document.getElementById('wp-hits');
@@ -7030,8 +7080,7 @@
       // "Checking…" with nothing to press and no way back short of a reload.
       try{
         authedWorkers.add(picked.id);
-        const keep = document.getElementById('wp-keep');
-        saveWorkerSession(picked.id, !!(keep && keep.checked));
+        saveWorkerSession(picked.id, false);
         await withTimeout(renderWorkerDashboard(body, picked), 20000, 'Loading your tasks');
       }catch(e){
         console.error('Could not open the dashboard:', e);
@@ -7139,7 +7188,7 @@
         <div class="help">Goes straight to the office screen. Once it is up only an
           admin can take it down, so check it before you send.</div>
         <div class="field"><label>Reminder</label>
-          <textarea id="wpr-text" rows="2" maxlength="300"
+          <textarea id="wpr-text" rows="3" maxlength="4000"
             placeholder="e.g. Bay 4 pallets need re-tagging before the cut-off"></textarea></div>
         <div class="field">
           <label>Who is it for? <span id="wpr-count" style="font-weight:500;color:var(--muted);"></span></label>
@@ -10224,7 +10273,7 @@
           after the due date, if that is later). Nobody has to submit or approve
           anything — it is an announcement, not a task.</div>
         <div class="field"><label>Reminder</label>
-          <textarea id="rem-text" rows="5" maxlength="1000"
+          <textarea id="rem-text" rows="6" maxlength="4000"
             placeholder="e.g. MH370 pallets move to Bay 4 now — do not break the seal"></textarea></div>
         <div class="field">
           <label>Who is it for? <span id="rem-count" style="font-weight:500;color:var(--muted);"></span></label>
