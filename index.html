@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-15c';
+  const APP_BUILD = '2026-12-15d';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -4695,7 +4695,8 @@
           <span style="font-weight:500;color:#A93226;opacity:.8;"> · Demerit · tap to see</span></summary>
         ${mine.map(d => `<div style="padding:6px 0 0;margin-top:6px;border-top:1px solid #F2C4BE;font-size:12px;color:var(--ink);">
           ${escapeHtml(d.reason)}<div style="font-size:10.5px;color:var(--muted);">${d.date || ''} · −${Number(d.points)||DEMERIT_POINTS} pts</div></div>`).join('')}
-        <div style="font-size:10.5px;color:var(--muted);margin-top:6px;">Each demerit takes ${DEMERIT_POINTS} points off your points and ranking. Think it's wrong? Speak to admin.</div>
+        <div style="font-size:10.5px;color:var(--muted);margin-top:6px;">Each demerit takes ${DEMERIT_POINTS} points off your points and ranking. <b style="color:#A93226;">Too many demerits will affect your Quality, and in the end your Score.</b>
+          <span style="color:#0f766e;">Terlalu banyak demerit akan menjejaskan Kualiti anda, dan akhirnya Skor anda.</span> Think it's wrong? Speak to admin.</div>
       </details>`;
     }catch(e){ el.innerHTML = ''; }
   }
@@ -11994,7 +11995,8 @@
         host.innerHTML = `
           <div style="margin-top:8px;padding:12px;background:#FDF2F1;border:1px solid #F2C4BE;border-radius:8px;">
             <div class="eyebrow" style="margin-bottom:4px;color:var(--red);">Lodge a demerit · −${DEMERIT_POINTS} points</div>
-            <div class="help">Each demerit takes ${DEMERIT_POINTS} points off ${escapeHtml(w.name || 'this worker')} straight away: their points ranking and balance both drop. Their performance Score is not affected. They see it, with the reason, under their points balance.</div>
+            <div class="help">Each demerit takes ${DEMERIT_POINTS} points off ${escapeHtml(w.name || 'this worker')} straight away: their points ranking and balance both drop. A single demerit does not touch their performance Score. They see it, with the reason, under their points balance.</div>
+            <div class="help" style="color:#A93226;font-weight:600;">Too many demerits will affect their Quality, and in the end their Score: repeated demerits can be logged as Quality Issues (Quality is 40% of the Score).</div>
             <div class="field" style="margin-bottom:8px;"><label style="font-size:11px;">Reason</label><input type="text" id="dm-reason-${workerId}" placeholder="e.g. Late to report for duty without notice"></div>
             <div class="field" style="margin-bottom:8px;"><label style="font-size:11px;">Date it happened</label><input type="date" id="dm-date-${workerId}" value="${todayStr()}"></div>
             <button class="btn btn-red btn-block" data-dm-add="${workerId}">Lodge demerit (−${DEMERIT_POINTS} pts)</button>
