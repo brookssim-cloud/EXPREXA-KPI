@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-15e';
+  const APP_BUILD = '2026-12-15f';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -7271,28 +7271,85 @@
   // done for them only — if it was sent to three people it stays on the
   // office screen until all three have cleared it — and the board calls out
   // their name as they do.
+  // Reminders sit at the very top of the worker's page, in a loud box, and
+  // the first time a worker opens the app with something waiting (or when a
+  // new one has arrived since) it also pops up over the page so it cannot be
+  // scrolled past. "Later" closes the pop-up for this visit; the box stays
+  // until each reminder is cleared.
+  const remDueTag = a => {
+    if(!a.dueDate) return '';
+    const t = todayStr();
+    const days = Math.round((myDayStart(a.dueDate) - myDayStart(t)) / 864e5);
+    const when = days < 0 ? `overdue · was due ${fmtDayMY(a.dueDate)}` : days === 0 ? 'due TODAY' : days === 1 ? `due tomorrow · ${fmtDayMY(a.dueDate)}` : `due ${fmtDayMY(a.dueDate)} · in ${days} days`;
+    const hot = days <= 1;
+    return `<span style="display:inline-block;font-size:11.5px;font-weight:700;border-radius:999px;padding:2px 9px;margin-top:5px;
+      ${hot ? 'background:#C0392B;color:#fff;' : 'background:#FDECEA;color:#A93226;'}">📅 ${escapeHtml(when)}</span>`;
+  };
+  const remItemHtml = (a, i) => `
+    <div style="${i ? 'border-top:1px solid #F3D9A4;padding-top:11px;margin-top:11px;' : ''}">
+      <div style="font-size:15px;font-weight:700;line-height:1.35;color:var(--ink);">${escapeHtml(a.text)}</div>
+      ${remDueTag(a)}
+      <div class="help" style="margin:4px 0 0;">${escapeHtml(annWhen(a.liveAt || a.at))}${a.byName ? ' · from ' + escapeHtml(a.byName) : ''}</div>
+      <button class="btn btn-amber btn-sm" data-rem-done="${a.id}" style="margin-top:8px;">✓ Done · Clear</button>
+    </div>`;
   async function renderMyReminders(host, body, worker){
     if(!host) return;
     const mine = await getMyReminders(worker.id);
+    // Soonest due first; ones with no due date after, newest first.
+    mine.sort((a, b) => (a.dueDate || '9999') .localeCompare(b.dueDate || '9999') || String(b.at).localeCompare(String(a.at)));
     if(!mine.length){ host.innerHTML = ''; return; }
     host.innerHTML = `
-      <div class="eyebrow" style="margin-top:4px;">Reminders for you (${mine.length})</div>
-      <div class="card" style="margin-bottom:16px;border-left:4px solid var(--amber);">
-        ${mine.map((a, i) => `
-          <div style="${i ? 'border-top:1px solid var(--line);padding-top:11px;margin-top:11px;' : ''}">
-            <div style="font-size:14px;font-weight:600;line-height:1.35;">${escapeHtml(a.text)}</div>
-            <div class="help" style="margin-top:3px;">${a.dueDate ? `<strong style="color:var(--red);">Due ${escapeHtml(fmtDayMY(a.dueDate))}</strong> · ` : ''}${escapeHtml(annWhen(a.liveAt || a.at))}${
-              a.byName ? ' · ' + escapeHtml(a.byName) : ''}</div>
-            <button class="btn btn-amber btn-sm" data-rem-done="${a.id}" style="margin-top:8px;">Clear</button>
-          </div>`).join('')}
-      </div>`;
-    host.querySelectorAll('[data-rem-done]').forEach(btn=>{
+      <div style="border-radius:14px;border:2px solid #E0A030;background:linear-gradient(135deg,#FFF6E0,#FFE9B8);
+                  padding:12px 14px 14px;margin-bottom:6px;box-shadow:0 4px 14px rgba(224,160,48,.25);">
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;">
+          <span class="rem-bell" style="font-size:22px;display:inline-block;">🔔</span>
+          <div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:15px;color:#8A5A00;">
+            ${mine.length} reminder${mine.length === 1 ? '' : 's'} for you
+            <div style="font-family:Inter,sans-serif;font-weight:500;font-size:11px;color:#8A5A00;opacity:.85;">Peringatan untuk anda · tap Clear once done</div></div>
+        </div>
+        ${mine.map(remItemHtml).join('')}
+      </div>
+      <style>@keyframes remRing{0%,100%{transform:rotate(0)}10%,30%{transform:rotate(16deg)}20%,40%{transform:rotate(-16deg)}50%{transform:rotate(0)}}
+        .rem-bell{animation:remRing 2.2s ease-in-out infinite;transform-origin:50% 10%;}</style>`;
+    const wire = (root, after) => root.querySelectorAll('[data-rem-done]').forEach(btn=>{
       btn.onclick = async ()=>{
         btn.disabled = true; btn.textContent = 'Clearing…';
         const ok = await clearAnnouncementFor(btn.dataset.remDone, worker.id, worker.name);
-        if(ok) renderMyReminders(host, body, worker);
-        else { btn.disabled = false; btn.textContent = 'Clear'; }
+        if(ok){ if(after) after(btn); renderMyReminders(host, body, worker); }
+        else { btn.disabled = false; btn.textContent = '✓ Done · Clear'; }
       };
+    });
+    wire(host);
+    // Pop-up: once per visit, or again when something new has come in.
+    const key = 'perf_rem_seen_' + worker.id;
+    let seenIds = [];
+    try{ seenIds = JSON.parse(sessionStorage.getItem(key) || '[]'); }catch(e){}
+    const unseen = mine.filter(a => seenIds.indexOf(a.id) < 0);
+    if(!unseen.length || document.getElementById('rem-pop')) return;
+    try{ sessionStorage.setItem(key, JSON.stringify(mine.map(a => a.id))); }catch(e){}
+    const ov = document.createElement('div');
+    ov.id = 'rem-pop';
+    ov.style.cssText = 'position:fixed;inset:0;z-index:960;background:rgba(15,23,42,.72);overflow:auto;padding:16px;display:flex;align-items:flex-start;justify-content:center;';
+    ov.innerHTML = `
+      <div style="background:#fff;border-radius:16px;max-width:420px;width:100%;margin-top:8vh;overflow:hidden;box-shadow:0 20px 50px rgba(0,0,0,.35);">
+        <div style="background:#14213D;color:#fff;padding:16px 18px;display:flex;align-items:center;gap:10px;">
+          <span class="rem-bell" style="font-size:28px;display:inline-block;">🔔</span>
+          <div><div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:17px;">You have ${mine.length} reminder${mine.length === 1 ? '' : 's'}</div>
+          <div style="font-size:12px;color:#F2A93B;">Anda ada ${mine.length} peringatan</div></div>
+        </div>
+        <div style="padding:14px 18px 6px;" id="rem-pop-list">${mine.map(remItemHtml).join('')}</div>
+        <div style="padding:10px 18px 16px;">
+          <button class="btn btn-ghost btn-block" id="rem-pop-later">OK, I've seen it · Saya sudah lihat</button>
+          <div class="help" style="margin:6px 0 0;text-align:center;">They stay at the top of your page until you clear them.</div>
+        </div>
+      </div>`;
+    document.body.appendChild(ov);
+    const close = () => ov.remove();
+    ov.querySelector('#rem-pop-later').onclick = close;
+    wire(ov, btn => {
+      // Done ones leave the pop-up; clearing the last one closes it.
+      btn.parentElement.remove();
+      if(!ov.querySelector('[data-rem-done]')) close();
     });
   }
 
@@ -8597,6 +8654,7 @@
         <div class="help" style="margin-top:6px;margin-bottom:0;">Currently ranked #${myRank} of ${allWorkers.length}</div>
         ${seasonEndNoticeHtml()}
       </div>
+      <div id="wp-reminders" style="margin-top:12px;"></div>
       ${myTeam.length ? '<div id="wp-yfails"></div>' : ''}
       <div id="wp-daytop" style="margin-top:14px;"></div>
       <div id="wp-xking"></div>
@@ -8717,7 +8775,6 @@
       <div class="card" style="margin-bottom:16px;">
         <div id="wp-sidequests"></div>
       </div>` : ''}
-      <div id="wp-reminders"></div>
       <div class="eyebrow">My targets</div>
       <div id="wp-dolist"></div>
       <div id="wp-targets"></div>
