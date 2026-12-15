@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-14d';
+  const APP_BUILD = '2026-12-15a';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -3995,6 +3995,38 @@
   const K_QUALITY_ISSUES = 'perf-quality-issues';
   async function getQualityIssues(){ return getList(K_QUALITY_ISSUES); }
 
+  // ---- Demerits ----
+  // An admin lodges a demerit for conduct; each one takes a fixed number of
+  // points straight off the worker, as a negative 'earned' entry, so it
+  // lowers the season score and ranking as well as the balance. Removing a
+  // demerit puts the points back with an opposite entry, so the ledger keeps
+  // both sides on record.
+  const K_DEMERITS = 'perf-demerits';
+  const DEMERIT_POINTS = 5;
+  async function getDemerits(){ return getList(K_DEMERITS); }
+  async function lodgeDemerit(workerId, reason, date){
+    const id = uid(), at = new Date().toISOString();
+    const ok = await appendLedger([{ id: 'dm-' + id, workerId, type: 'earned', points: -DEMERIT_POINTS,
+      note: 'Demerit — ' + reason, date: todayStr(), at, kind: 'demerit', demeritId: id }]);
+    if(ok === false) return false;
+    const all = await getDemerits();
+    all.push({ id, workerId, reason, date: date || todayStr(), points: DEMERIT_POINTS, loggedAt: at, by: currentAdminName() || 'admin' });
+    if(!(await setList(K_DEMERITS, all))) return false;
+    await recomputeAndPublishScores();
+    return true;
+  }
+  async function removeDemerit(id){
+    const all = await getDemerits();
+    const d = all.find(x => x.id === id);
+    if(!d) return true;
+    const ok = await appendLedger([{ id: 'dm-undo-' + id, workerId: d.workerId, type: 'earned', points: Number(d.points) || DEMERIT_POINTS,
+      note: 'Demerit removed — ' + d.reason, date: todayStr(), at: d.loggedAt || new Date().toISOString(), kind: 'demerit-undo', demeritId: id }]);
+    if(ok === false) return false;
+    if(!(await setList(K_DEMERITS, all.filter(x => x.id !== id)))) return false;
+    await recomputeAndPublishScores();
+    return true;
+  }
+
   // ---- Fail counts cache ----
   // Same idea as the points totals: dashboards and the worker list only need
   // "how many", not the rows. The rows are fetched on demand when someone
@@ -5086,6 +5118,8 @@
       // date limit, so last season's would keep pulling the new season's
       // Quality down. A closed season keeps them in its saved reports.
       await setList(K_QUALITY_ISSUES, []);
+      // Demerits went with the points; the list starts empty too.
+      await setList(K_DEMERITS, []);
       // What workers see on their home page is a published copy, not worked
       // out live: the season score and rank, and yesterday's top earner. Left
       // alone they would keep showing last season's numbers after the wipe.
@@ -11703,7 +11737,8 @@
   }
   async function drawWorkerList(){
     const listEl = document.getElementById('w-list');
-    const [allWorkers, totals, failCounts, roles, qualityIssues] = await Promise.all([getAllWorkers(), getTotalsEnsured(), getFailCountsEnsured(), getRoles(), getQualityIssues()]);
+    const [allWorkers, totals, failCounts, roles, qualityIssues, demeritsIn] = await Promise.all([getAllWorkers(), getTotalsEnsured(), getFailCountsEnsured(), getRoles(), getQualityIssues(), getDemerits()]);
+    let demerits = demeritsIn;
     const ledger = totals ? null : await getLedger();
     if(allWorkers.length===0){ listEl.innerHTML = `<div class="card"><div class="empty">No workers yet.</div></div>`; return; }
     const query = (document.getElementById('w-search').value || '').trim().toLowerCase();
@@ -11718,6 +11753,7 @@
     if(workers.length===0){ listEl.innerHTML = `<div class="empty">No worker IDs match "${escapeHtml(query)}".</div>`; return; }
     const failCountFor = id => failCounts ? ((failCounts.byWorker||{})[id] || 0) : 0;
     const issueCountFor = id => qualityIssues.filter(q=>q.workerId === id).length;
+    const demeritCountFor = id => demerits.filter(d=>d.workerId === id).length;
     const nameById = {}; allWorkers.forEach(w=>{ nameById[w.id]=w.name; });
     listEl.innerHTML = workers.map(w=>{
       const bal = totals ? ((totals.byWorker[w.id]||{}).balance || 0) : balanceFor(ledger, w.id);
@@ -11765,6 +11801,7 @@
           <button class="btn btn-red btn-sm" data-delete-worker="${w.id}">Delete Worker</button>
           ${myFailCount>0 ? `<button class="btn btn-ghost btn-sm" data-view-fails="${w.id}">View Fails (${myFailCount})</button>` : ''}
           <button class="btn btn-ghost btn-sm" data-quality="${w.id}">Quality Issues${issueCountFor(w.id) ? ` (${issueCountFor(w.id)})` : ''}</button>
+          <button class="btn btn-ghost btn-sm" data-demerit="${w.id}" style="color:var(--red);">Demerit${demeritCountFor(w.id) ? ` (${demeritCountFor(w.id)})` : ''}</button>
           <div id="reset-msg-${w.id}" style="font-size:11.5px;"></div>
         </div>
         <div id="edit-worker-form-${w.id}"></div>
@@ -11773,6 +11810,7 @@
         <div id="delete-worker-form-${w.id}"></div>
         <div id="fails-list-${w.id}"></div>
         <div id="quality-panel-${w.id}"></div>
+        <div id="demerit-panel-${w.id}"></div>
         </div>`;
     }).join('');
     listEl.querySelectorAll('[data-disable-worker]').forEach(btn=>{
@@ -11921,6 +11959,58 @@
             await setList(K_QUALITY_ISSUES, all.filter(x=>x.id !== db.dataset.qiDel));
             await recomputeAndPublishScores();
             drawWorkerList();
+          };
+        });
+      };
+    });
+
+    listEl.querySelectorAll('[data-demerit]').forEach(btn=>{
+      btn.onclick = ()=>{
+        const workerId = btn.dataset.demerit;
+        const host = document.getElementById('demerit-panel-'+workerId);
+        if(host.innerHTML){ host.innerHTML = ''; return; }
+        const w = allWorkers.find(x => x.id === workerId) || {};
+        const mine = demerits.filter(d => d.workerId === workerId)
+                             .sort((a,b) => String(b.loggedAt||'').localeCompare(String(a.loggedAt||'')));
+        host.innerHTML = `
+          <div style="margin-top:8px;padding:12px;background:#FDF2F1;border:1px solid #F2C4BE;border-radius:8px;">
+            <div class="eyebrow" style="margin-bottom:4px;color:var(--red);">Lodge a demerit · −${DEMERIT_POINTS} points</div>
+            <div class="help">Each demerit takes ${DEMERIT_POINTS} points off ${escapeHtml(w.name || 'this worker')} straight away. It lowers their season score and ranking as well as their balance, and shows in their points history with the reason.</div>
+            <div class="field" style="margin-bottom:8px;"><label style="font-size:11px;">Reason</label><input type="text" id="dm-reason-${workerId}" placeholder="e.g. Late to report for duty without notice"></div>
+            <div class="field" style="margin-bottom:8px;"><label style="font-size:11px;">Date it happened</label><input type="date" id="dm-date-${workerId}" value="${todayStr()}"></div>
+            <button class="btn btn-red btn-block" data-dm-add="${workerId}">Lodge demerit (−${DEMERIT_POINTS} pts)</button>
+            <div id="dm-msg-${workerId}" style="margin-top:8px;font-size:12.5px;"></div>
+            ${mine.length ? `
+              <div class="eyebrow" style="margin:14px 0 4px;">Lodged (${mine.length}) · −${mine.reduce((n,d)=>n+(Number(d.points)||DEMERIT_POINTS),0)} pts</div>
+              ${mine.map(d=>`
+                <div style="padding:7px 0;border-top:1px solid #F2C4BE;font-size:12px;">
+                  <div style="display:flex;justify-content:space-between;gap:8px;align-items:start;">
+                    <span>${escapeHtml(d.reason)}</span>
+                    <button class="btn btn-ghost btn-sm" data-dm-del="${d.id}" style="padding:2px 7px;">Remove</button>
+                  </div>
+                  <div style="font-size:10.5px;color:var(--muted);margin-top:2px;">
+                    ${d.date || '—'} &middot; −${Number(d.points)||DEMERIT_POINTS} pts${d.by ? ' &middot; by ' + escapeHtml(d.by) : ''}
+                  </div>
+                </div>`).join('')}
+            ` : `<div class="help" style="margin-top:12px;margin-bottom:0;">No demerits lodged.</div>`}
+          </div>`;
+        host.querySelector(`[data-dm-add="${workerId}"]`).onclick = async function(){
+          const reason = document.getElementById('dm-reason-'+workerId).value.trim();
+          const date = document.getElementById('dm-date-'+workerId).value;
+          const msg = document.getElementById('dm-msg-'+workerId);
+          if(!reason){ msg.style.color='var(--red)'; msg.textContent='Write the reason for the demerit.'; return; }
+          if(!confirm(`Lodge a demerit for ${w.name}?\n\n${reason}\n\n${DEMERIT_POINTS} points come off straight away.`)) return;
+          this.disabled = true; this.textContent = 'Lodging…';
+          const ok = await lodgeDemerit(workerId, reason, date);
+          if(ok){ demerits = await getDemerits(); drawWorkerList(); }
+          else { this.disabled = false; this.textContent = `Lodge demerit (−${DEMERIT_POINTS} pts)`; msg.style.color='var(--red)'; msg.textContent='Could not save — try again.'; }
+        };
+        host.querySelectorAll('[data-dm-del]').forEach(b=>{
+          b.onclick = async ()=>{
+            if(!confirm(`Remove this demerit? The ${DEMERIT_POINTS} points go back to ${w.name}.`)) return;
+            b.disabled = true;
+            const ok = await removeDemerit(b.dataset.dmDel);
+            if(ok){ demerits = await getDemerits(); drawWorkerList(); } else { b.disabled = false; alert('Could not remove — try again.'); }
           };
         });
       };
