@@ -744,7 +744,7 @@
     var seen = {};
     new MutationObserver(function(){
       if(!seen.first && !document.getElementById('boot-loading')){ seen.first = 1; add(now(), 'First screen drawn'); }
-      if(!seen.dash && (document.getElementById('wp-daytop') || document.getElementById('admin-daytop'))){ seen.dash = 1; add(now(), 'Main screen drawn'); }
+      if(!seen.dash && (document.getElementById('wp-dolist') || document.getElementById('admin-daytop'))){ seen.dash = 1; add(now(), 'Main screen drawn'); }
       if(!seen.wlogin && document.getElementById('wp-login')){ seen.wlogin = 1; add(now(), 'Sign-in screen drawn'); }
     }).observe(document.documentElement, { childList: true, subtree: true });
     function show(){
@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-15g';
+  const APP_BUILD = '2026-12-15h';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -8660,7 +8660,7 @@
         <a class="backlink" href="#worker" id="wp-switch">&lsaquo; Switch worker</a>
         <div style="display:flex;align-items:center;gap:10px;">
           ${buildTagHtml()}
-          <button class="btn btn-ghost btn-sm" id="wp-view-lb">🏆 Leaderboard</button>
+          <button class="btn btn-ghost btn-sm" id="wp-view-lb">🏆 Leaderboard &amp; awards</button>
         </div>
       </div>
       <div style="margin-top:10px;">
@@ -8673,9 +8673,6 @@
       </div>
       <div id="wp-reminders" style="margin-top:12px;"></div>
       ${myTeam.length ? '<div id="wp-yfails"></div>' : ''}
-      <div id="wp-daytop" style="margin-top:14px;"></div>
-      <div id="wp-xking"></div>
-      <div id="wp-honours"></div>
 
       ${(myTeam.length > 0 || extraIds.length > 0 || isSubHead(worker)) ? `
       <div class="card" style="margin-top:14px;margin-bottom:0;border:1.5px solid var(--amber);background:#FFFAF0;">
@@ -9283,9 +9280,6 @@
     wireBuildTag();
     if(myTeam.length) fillYdayFails('wp-yfails', { onlyIds: myTeam.map(w => w.id) });
     fillMyDemerits('wp-demerits', worker.id);
-    fillDayTop('wp-daytop', worker.id, lbGroupOf(worker));
-    fillExtraKing('wp-xking', worker.id, lbGroupOf(worker));
-    fillHonours('wp-honours', worker.id, lbGroupOf(worker));
     fillMyStreak('wp-streak', worker.id);
     // If nobody has refreshed the scores yet this morning, this phone does it
     // in the background; the new score shows on the next open.
@@ -9759,6 +9753,9 @@
         ${workers.some(isSubHead) ? `<div class="toggle-opt${group==='subheads'?' selected':''}" data-group="subheads" style="${group==='subheads'?'border-color:var(--ink);color:var(--ink);background:var(--paper);':''}">Sub heads</div>` : ''}
         <div class="toggle-opt${group==='heads'?' selected':''}" data-group="heads" style="${group==='heads'?'border-color:var(--ink);color:var(--ink);background:var(--paper);':''}">Heads</div>
       </div>` : ''}
+      <div id="wp-lb-daytop" style="margin:0 0 4px;"></div>
+      <div id="wp-lb-xking"></div>
+      <div id="wp-lb-honours" style="margin-bottom:14px;"></div>
       <div class="toggle-group" id="wp-lb-period-toggle">
         ${PERIODS.map(p=>`<div class="toggle-opt${p.key===period?' selected':''}" data-period="${p.key}" style="${p.key===period?'border-color:var(--amber);color:var(--amber-dark);background:#FFF6E8;':''}">${p.label}</div>`).join('')}
       </div>
@@ -9766,6 +9763,12 @@
       <div id="wp-lb-list"></div>
     `;
     document.getElementById('wp-back').onclick = (e)=>{ e.preventDefault(); renderWorkerDashboard(body, worker); };
+    // The award banners that used to sit on the worker's home page live here
+    // now, and follow the Workers / Sub heads / Heads choice above, the same
+    // as on the admin leaderboard.
+    fillDayTop('wp-lb-daytop', worker.id, group);
+    fillExtraKing('wp-lb-xking', worker.id, group);
+    fillHonours('wp-lb-honours', worker.id, group);
     document.querySelectorAll('#wp-lb-period-toggle [data-period]').forEach(opt=>{
       opt.onclick = ()=> renderWorkerLeaderboard(body, worker, opt.dataset.period, group);
     });
