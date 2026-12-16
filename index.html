@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-16d';
+  const APP_BUILD = '2026-12-16e';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -8731,8 +8731,8 @@
           <button class="btn btn-ghost btn-sm" id="wp-view-lb">🏆 Leaderboard &amp; awards</button>
         </div>
       </div>
-      <div style="display:flex;justify-content:flex-end;margin-top:6px;">
-        <button class="btn btn-ghost btn-sm" id="wp-view-clients">👥 Clients</button>
+      <div id="wp-clients-btn" style="display:none;justify-content:flex-end;margin-top:6px;">
+        <button class="btn btn-ghost btn-sm" id="wp-view-clients">👥 My clients</button>
       </div>
       <div style="margin-top:10px;">
         <div class="worker-name" style="font-size:19px;">${escapeHtml(worker.name)}</div>
@@ -9365,6 +9365,11 @@
     };
     document.getElementById('wp-view-lb').onclick = ()=> renderWorkerLeaderboard(body, worker);
     document.getElementById('wp-view-clients').onclick = ()=> renderWorkerClients(body, worker);
+    // The button shows only for someone listed on at least one client.
+    getClients().then(cl => {
+      const b = document.getElementById('wp-clients-btn');
+      if(b && cl.some(c => clientHasWorker(c, worker.id))) b.style.display = 'flex';
+    }).catch(()=>{});
     const teamBtn = document.getElementById('wp-view-team');
     if(teamBtn) teamBtn.onclick = ()=> renderHeadReview(body, worker);
     const remBtn = document.getElementById('wp-view-remarks');
@@ -10273,6 +10278,7 @@
   // so opening it costs one read.
   const K_CLIENTS = 'perf-clients';
   async function getClients(){ return getList(K_CLIENTS); }
+  const clientHasWorker = (c, id) => (c.adminIds || []).includes(id) || (c.opsIds || []).includes(id) || (c.csIds || []).includes(id);
   const CL_ADMIN = '#2563EB', CL_CS = '#0E9F6E', CL_BOTH = '#7C3AED';
   const shortName = n => String(n || '').trim().split(/\s+/).slice(0, 2).join(' ');
 
@@ -10299,6 +10305,12 @@
     const loadList = [...load.entries()].sort((a, b) => b[1] - a[1] || String(byId.get(a[0]).name).localeCompare(String(byId.get(b[0]).name)));
     return `
       <style>
+        .cg-fit .cg{table-layout:fixed;font-size:11.5px;} .cg-fit .cg th,.cg-fit .cg td{padding:7px 4px;}
+        .cg-fit .cg .cg-name{width:20%;word-break:normal;overflow-wrap:break-word;}
+        .cg-fit .cg-a,.cg-fit .cg-o,.cg-fit .cg-c{font-size:10px;padding:2px 5px;white-space:normal;word-break:normal;overflow-wrap:break-word;letter-spacing:-.01em;}
+        .cg-fit .cg tr.cg-me td{background:transparent;}
+        .cg-fit .cg thead th{font-size:10px;letter-spacing:.02em;}
+        .cg-fit.cg-wrap{overflow:visible;max-height:none;}
         .cg-wrap{overflow:auto;border:1px solid var(--line,#E2E6EE);border-radius:10px;background:#fff;max-height:75vh;}
         .cg{border-collapse:separate;border-spacing:0;font-size:12.5px;width:100%;}
         .cg th,.cg td{border-bottom:1px solid #EEF1F6;padding:8px 10px;text-align:left;vertical-align:top;}
@@ -10313,10 +10325,10 @@
         .cg tbody tr[data-cg-edit]{cursor:pointer;} .cg tbody tr[data-cg-edit]:hover td{background:#F5F8FF;}
       </style>
       <div style="display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;font-size:12px;margin:2px 0 8px;">
-        ${nGaps ? `<span class="cg-gap">${nGaps} client${nGaps === 1 ? '' : 's'} missing a role</span>` : (clients.length ? '<span style="color:#0B7A55;font-weight:600;">✓ Every client covered</span>' : '')}
+        ${opts.noLoad ? '' : nGaps ? `<span class="cg-gap">${nGaps} client${nGaps === 1 ? '' : 's'} missing a role</span>` : (clients.length ? '<span style="color:#0B7A55;font-weight:600;">✓ Every client covered</span>' : '')}
         <input type="search" id="cg-search" placeholder="Search client or person…" style="width:auto;flex:1;min-width:150px;max-width:260px;margin-left:auto;padding:6px 9px;font-size:12.5px;">
       </div>
-      ${clients.length ? `<div class="cg-wrap"><table class="cg">
+      ${clients.length ? `<div class="cg-wrap${opts.fit ? ' cg-fit' : ''}"><table class="cg">
         <thead><tr><th class="h-cl">Client</th><th class="h-a">Admin</th><th class="h-o">Operation</th><th class="h-c">Customer service</th></tr></thead>
         <tbody>${clients.map(c => {
           const me = opts.meId && ((c.adminIds || []).includes(opts.meId) || (c.opsIds || []).includes(opts.meId) || (c.csIds || []).includes(opts.meId));
@@ -10324,7 +10336,7 @@
           return `<tr data-cg-row="${escapeHtml(hay)}" class="${me ? 'cg-me' : ''}" ${opts.editable ? `data-cg-edit="${c.id}" title="Tap to edit"` : ''}>
             <td class="cg-name">${escapeHtml(c.name)}</td><td>${chips(c.adminIds, 'cg-a')}</td><td>${chips(c.opsIds, 'cg-o')}</td><td>${chips(c.csIds, 'cg-c')}</td></tr>`; }).join('')}</tbody>
       </table></div>
-      ${loadList.length ? `<div style="font-size:11px;font-weight:700;letter-spacing:.04em;color:var(--muted);margin:12px 0 4px;">CLIENTS EACH PERSON HANDLES</div>
+      ${loadList.length && !opts.noLoad ? `<div style="font-size:11px;font-weight:700;letter-spacing:.04em;color:var(--muted);margin:12px 0 4px;">CLIENTS EACH PERSON HANDLES</div>
         <div>${loadList.map(([id, n]) => `<span style="display:inline-block;font-size:12px;border:1px solid #E2E6EE;border-radius:999px;padding:3px 10px;margin:2px 4px 2px 0;${id === opts.meId ? 'background:#FFF8E6;border-color:#E0A030;' : ''}">${escapeHtml(byId.get(id).name)} <b>${n}</b></span>`).join('')}</div>` : ''}`
       : '<div class="empty" style="padding:24px;">No clients yet.</div>'}`;
   }
@@ -10436,16 +10448,15 @@
     const [clients, workers] = await Promise.all([getClients(), getWorkers()]);
     clients.sort((a, b) => String(a.name).localeCompare(String(b.name)));
     const byId = new Map(workers.map(w => [w.id, w]));
-    const isMine = c => (c.adminIds || []).includes(worker.id) || (c.opsIds || []).includes(worker.id) || (c.csIds || []).includes(worker.id);
-    const mineN = clients.filter(isMine).length;
-    // Their own clients first (highlighted), then everyone else's.
-    clients.sort((a, b) => isMine(b) - isMine(a) || String(a.name).localeCompare(String(b.name)));
+    // A worker sees only the clients they are on, with everyone else who
+    // handles those clients; the rest of the list stays with the admins.
+    const mine = clients.filter(c => clientHasWorker(c, worker.id));
     body.innerHTML = `
       <a class="backlink" href="#" id="wp-back">&lsaquo; Back to my dashboard</a>
-      <div class="eyebrow" style="margin-top:14px;margin-bottom:6px;">Clients · Pelanggan</div>
-      <div class="card" style="padding:12px 10px;">
-        <div style="font-weight:700;font-size:13.5px;margin-bottom:4px;">${mineN ? `You handle ${mineN} client${mineN === 1 ? '' : 's'} (highlighted, at the top) · Anda mengendalikan ${mineN} pelanggan` : 'All clients · Semua pelanggan'}</div>
-        ${clientGridHtml(clients, workers, { meId: worker.id })}
+      <div class="eyebrow" style="margin-top:14px;margin-bottom:6px;">My clients · Pelanggan saya</div>
+      <div class="card" style="padding:12px 8px;">
+        <div style="font-weight:700;font-size:13.5px;margin:0 4px 4px;">You handle ${mine.length} client${mine.length === 1 ? '' : 's'} · Anda mengendalikan ${mine.length} pelanggan</div>
+        ${clientGridHtml(mine, workers, { meId: worker.id, fit: true, noLoad: true })}
       </div>`;
     document.getElementById('wp-back').onclick = e => { e.preventDefault(); renderWorkerDashboard(body, worker); };
     wireClientGrid(body);
