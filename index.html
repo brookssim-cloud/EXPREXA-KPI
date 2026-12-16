@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-15l';
+  const APP_BUILD = '2026-12-16c';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -1568,7 +1568,7 @@
     ['leaderboard','Leaderboard'], ['workers','Workers'], ['targets','Targets'],
     ['sidequests','Challenger Tasks'], ['review','Review'], ['remarks','Remarks'], ['log','Log'],
     ['rewards','Rewards'], ['badges','Badges'], ['scores','Scores'],
-    ['seasons','Seasons'], ['hell','Hell Mode'] ];
+    ['seasons','Seasons'], ['hell','Hell Mode'], ['clients','Clients'] ];
   const tabsOf = a => (a && Array.isArray(a.tabs) && a.tabs.length) ? a.tabs.slice() : null;
   function adminMayOpen(view){
     if(!CURRENT_ADMIN || CURRENT_ADMIN.isOwner) return true;
@@ -8731,6 +8731,9 @@
           <button class="btn btn-ghost btn-sm" id="wp-view-lb">🏆 Leaderboard &amp; awards</button>
         </div>
       </div>
+      <div style="display:flex;justify-content:flex-end;margin-top:6px;">
+        <button class="btn btn-ghost btn-sm" id="wp-view-clients">👥 Clients</button>
+      </div>
       <div style="margin-top:10px;">
         <div class="worker-name" style="font-size:19px;">${escapeHtml(worker.name)}</div>
         <div class="worker-role">${escapeHtml(worker.role||'')}</div>
@@ -9361,6 +9364,7 @@
       clearWorkerSession();      // including a kept one: this is signing out
     };
     document.getElementById('wp-view-lb').onclick = ()=> renderWorkerLeaderboard(body, worker);
+    document.getElementById('wp-view-clients').onclick = ()=> renderWorkerClients(body, worker);
     const teamBtn = document.getElementById('wp-view-team');
     if(teamBtn) teamBtn.onclick = ()=> renderHeadReview(body, worker);
     const remBtn = document.getElementById('wp-view-remarks');
@@ -10007,6 +10011,7 @@
           <div class="view" id="view-scores"></div>
           <div class="view" id="view-seasons"></div>
           <div class="view" id="view-hell"></div>
+          <div class="view" id="view-clients"></div>
           ${ADMIN_CAN_BOARD ? '<div class="view" id="view-reminders"></div>' : ''}
           ${CURRENT_ADMIN.isOwner ? '<div class="view" id="view-access"></div>' : ''}
         </div>
@@ -10143,6 +10148,7 @@
     if(name==='scores') renderScores();
     if(name==='seasons') renderSeasons();
     if(name==='hell') renderHellAdmin();
+    if(name==='clients') renderClientsAdmin();
     if(name==='reminders') renderReminders();
     if(name==='access') renderAccess();
   }
@@ -10254,6 +10260,190 @@
     $('none').onclick = () => { picked.length = 0; searchEl.value = ''; paintChips(); closeDrop(); };
     paintChips();
     return { picked: () => picked.slice() };
+  }
+
+
+  // =========================================================
+  // CLIENTS: who handles which client (the coverage grid)
+  // =========================================================
+  // A preset list of clients, each with one or more Admin handlers and one
+  // or more Customer Service handlers, picked from the workers here. It is a
+  // record only: nothing else in the app reads it. Admins edit it in the
+  // Clients tab; every worker can view it from their page. One document,
+  // so opening it costs one read.
+  const K_CLIENTS = 'perf-clients';
+  async function getClients(){ return getList(K_CLIENTS); }
+  const CL_ADMIN = '#2563EB', CL_CS = '#0E9F6E', CL_BOTH = '#7C3AED';
+  const shortName = n => String(n || '').trim().split(/\s+/).slice(0, 2).join(' ');
+
+  // The coverage table: one row per client, with an Admin column and a
+  // Customer service column listing the people on each. A role with nobody
+  // on it shows a red "none". Under the table, how many clients each person
+  // handles. In the admin tab, tapping a row opens it in the edit form.
+  function clientGridHtml(clients, workers, opts){
+    opts = opts || {};
+    const byId = new Map(workers.map(w => [w.id, w]));
+    const chips = (ids, cls) => {
+      const list = (ids || []).filter(id => byId.has(id))
+        .sort((a, b) => (b === opts.meId) - (a === opts.meId) || String(byId.get(a).name).localeCompare(String(byId.get(b).name)));
+      return list.length
+        ? list.map(id => `<span class="${cls}${id === opts.meId ? ' cg-mine' : ''}">${escapeHtml(byId.get(id).name)}${id === opts.meId ? ' (you)' : ''}</span>`).join('')
+        : '<span class="cg-gap">none</span>';
+    };
+    const hasA = c => (c.adminIds || []).some(id => byId.has(id));
+    const hasC = c => (c.csIds || []).some(id => byId.has(id));
+    const nGaps = clients.filter(c => !hasA(c) || !hasC(c)).length;
+    const load = new Map();
+    clients.forEach(c => [...new Set([...(c.adminIds || []), ...(c.csIds || [])])].forEach(id => { if(byId.has(id)) load.set(id, (load.get(id) || 0) + 1); }));
+    const loadList = [...load.entries()].sort((a, b) => b[1] - a[1] || String(byId.get(a[0]).name).localeCompare(String(byId.get(b[0]).name)));
+    return `
+      <style>
+        .cg-wrap{overflow:auto;border:1px solid var(--line,#E2E6EE);border-radius:10px;background:#fff;max-height:75vh;}
+        .cg{border-collapse:separate;border-spacing:0;font-size:12.5px;width:100%;}
+        .cg th,.cg td{border-bottom:1px solid #EEF1F6;padding:8px 10px;text-align:left;vertical-align:top;}
+        .cg thead th{position:sticky;top:0;z-index:2;font-size:11px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;}
+        .cg thead .h-cl{background:#F7F8FB;color:#475569;} .cg thead .h-a{background:#E6EEFD;color:#1D4ED8;} .cg thead .h-c{background:#E1F5EC;color:#0B7A55;}
+        .cg .cg-name{font-weight:700;color:var(--ink);width:30%;}
+        .cg-a,.cg-c{display:inline-block;font-size:11.5px;font-weight:600;border-radius:999px;padding:2px 9px;margin:2px 4px 2px 0;}
+        .cg-a{background:#E6EEFD;color:#1D4ED8;} .cg-c{background:#E1F5EC;color:#0B7A55;}
+        .cg-mine{outline:2px solid #E0A030;}
+        .cg-gap{display:inline-block;font-size:11px;font-weight:700;border-radius:999px;padding:2px 9px;background:#FDECEA;color:#B42318;}
+        .cg tr.cg-hide{display:none;} .cg tr.cg-me td{background:#FFF8E6;}
+        .cg tbody tr[data-cg-edit]{cursor:pointer;} .cg tbody tr[data-cg-edit]:hover td{background:#F5F8FF;}
+      </style>
+      <div style="display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;font-size:12px;margin:2px 0 8px;">
+        ${nGaps ? `<span class="cg-gap">${nGaps} client${nGaps === 1 ? '' : 's'} missing a role</span>` : (clients.length ? '<span style="color:#0B7A55;font-weight:600;">✓ Every client covered</span>' : '')}
+        <input type="search" id="cg-search" placeholder="Search client or person…" style="width:auto;flex:1;min-width:150px;max-width:260px;margin-left:auto;padding:6px 9px;font-size:12.5px;">
+      </div>
+      ${clients.length ? `<div class="cg-wrap"><table class="cg">
+        <thead><tr><th class="h-cl">Client</th><th class="h-a">Admin</th><th class="h-c">Customer service</th></tr></thead>
+        <tbody>${clients.map(c => {
+          const me = opts.meId && ((c.adminIds || []).includes(opts.meId) || (c.csIds || []).includes(opts.meId));
+          const hay = [c.name, ...[...(c.adminIds || []), ...(c.csIds || [])].filter(id => byId.has(id)).map(id => byId.get(id).name)].join(' ').toLowerCase();
+          return `<tr data-cg-row="${escapeHtml(hay)}" class="${me ? 'cg-me' : ''}" ${opts.editable ? `data-cg-edit="${c.id}" title="Tap to edit"` : ''}>
+            <td class="cg-name">${escapeHtml(c.name)}</td><td>${chips(c.adminIds, 'cg-a')}</td><td>${chips(c.csIds, 'cg-c')}</td></tr>`; }).join('')}</tbody>
+      </table></div>
+      ${loadList.length ? `<div style="font-size:11px;font-weight:700;letter-spacing:.04em;color:var(--muted);margin:12px 0 4px;">CLIENTS EACH PERSON HANDLES</div>
+        <div>${loadList.map(([id, n]) => `<span style="display:inline-block;font-size:12px;border:1px solid #E2E6EE;border-radius:999px;padding:3px 10px;margin:2px 4px 2px 0;${id === opts.meId ? 'background:#FFF8E6;border-color:#E0A030;' : ''}">${escapeHtml(byId.get(id).name)} <b>${n}</b></span>`).join('')}</div>` : ''}`
+      : '<div class="empty" style="padding:24px;">No clients yet.</div>'}`;
+  }
+  function wireClientGrid(root, onEdit){
+    const q = root.querySelector('#cg-search');
+    if(q) q.oninput = () => {
+      const t = q.value.trim().toLowerCase();
+      root.querySelectorAll('[data-cg-row]').forEach(r => r.classList.toggle('cg-hide', !!t && !r.dataset.cgRow.includes(t)));
+    };
+    if(onEdit) root.querySelectorAll('[data-cg-edit]').forEach(tr => tr.onclick = () => onEdit(tr.dataset.cgEdit));
+  }
+  const clientHandlersHtml = (c, byId) => {
+    const chip = (id, col) => byId.has(id) ? `<span style="display:inline-block;font-size:11.5px;font-weight:600;color:${col};background:${col}14;border:1px solid ${col}55;border-radius:999px;padding:2px 9px;margin:2px 4px 2px 0;">${escapeHtml(byId.get(id).name)}</span>` : '';
+    const a = (c.adminIds || []).map(id => chip(id, CL_ADMIN)).join('') || '<span class="help" style="margin:0;">—</span>';
+    const cs = (c.csIds || []).map(id => chip(id, CL_CS)).join('') || '<span class="help" style="margin:0;">—</span>';
+    return `<div style="font-size:11px;color:var(--muted);margin-top:4px;">ADMIN</div><div>${a}</div>
+            <div style="font-size:11px;color:var(--muted);margin-top:4px;">CUSTOMER SERVICE</div><div>${cs}</div>`;
+  };
+  const tagPickerHtml = (pfx, label) => `
+    <div class="field">
+      <label>${label} <span id="${pfx}-count" style="font-weight:500;color:var(--muted);"></span></label>
+      <div class="tag-chips" id="${pfx}-chips"></div>
+      <div class="tag-field" id="${pfx}-field">
+        <input type="text" id="${pfx}-search" autocomplete="off" placeholder="Type a name to tag them…">
+        <div class="tag-drop" id="${pfx}-drop" hidden></div>
+      </div>
+      <div style="display:flex;gap:6px;margin-top:8px;flex-wrap:wrap;">
+        <button class="btn btn-ghost btn-sm" id="${pfx}-more" type="button">+ Add another person</button>
+        <button class="btn btn-ghost btn-sm" id="${pfx}-all" type="button" style="display:none;">All</button>
+        <button class="btn btn-ghost btn-sm" id="${pfx}-none" type="button">Clear</button>
+      </div>
+    </div>`;
+
+  async function renderClientsAdmin(editId){
+    const el = document.getElementById('view-clients');
+    if(!el) return;
+    el.innerHTML = '<div class="empty">Loading…</div>';
+    const [clients, workers] = await Promise.all([getClients(), getWorkers()]);
+    const people = workers.filter(w => !w.disabled).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    const byId = new Map(workers.map(w => [w.id, w]));
+    clients.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    const editing = editId ? clients.find(c => c.id === editId) : null;
+    el.innerHTML = `
+      <div class="card">
+        <h3>Client coverage</h3>
+        <div class="help">Who handles which client. Tap a client to change its people in the form below. Every worker can see this from their own page; only admins can change it.</div>
+        <div id="cg-host">${clientGridHtml(clients, workers, { editable: true })}</div>
+      </div>
+      <div class="card" id="cl-form-card">
+        <h3>${editing ? 'Edit client' : 'Add a client'}</h3>
+        <div class="field"><label>Client name</label><input type="text" id="cl-name" maxlength="60" placeholder="e.g. Eu Yan Sang" value="${editing ? escapeHtml(editing.name) : ''}"></div>
+        ${tagPickerHtml('cla', 'Admin handler(s)')}
+        ${tagPickerHtml('clc', 'Customer service handler(s)')}
+        <div style="display:flex;gap:8px;">
+          <button class="btn btn-primary" id="cl-save" style="flex:1;">${editing ? 'Save changes' : 'Add client'}</button>
+          ${editing ? '<button class="btn btn-ghost" id="cl-cancel">Cancel</button>' : ''}
+        </div>
+        <div id="cl-msg" style="margin-top:8px;font-size:12.5px;"></div>
+      </div>
+      <div class="card">
+        <h3>Clients (${clients.length})</h3>
+        ${clients.map(c => `
+          <div style="padding:10px 0;border-top:1px solid var(--line,#E2E6EE);">
+            <div style="display:flex;justify-content:space-between;gap:8px;align-items:center;">
+              <div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:14.5px;">${escapeHtml(c.name)}</div>
+              <div style="display:flex;gap:6px;">
+                <button class="btn btn-ghost btn-sm" data-cl-edit="${c.id}">Edit</button>
+                <button class="btn btn-ghost btn-sm" data-cl-del="${c.id}" style="color:var(--red);">Remove</button>
+              </div>
+            </div>
+            ${clientHandlersHtml(c, byId)}
+          </div>`).join('') || '<div class="help">No clients yet. Add the first one above.</div>'}
+      </div>`;
+    wireClientGrid(el, id => renderClientsAdmin(id));
+    const pa = mountTagPicker('cla', people, editing ? editing.adminIds : []);
+    const pc = mountTagPicker('clc', people, editing ? editing.csIds : []);
+    if(editing) document.getElementById('cl-form-card').scrollIntoView({ block: 'start' });
+    const cancel = document.getElementById('cl-cancel'); if(cancel) cancel.onclick = () => renderClientsAdmin();
+    document.getElementById('cl-save').onclick = async function(){
+      const msg = document.getElementById('cl-msg');
+      const name = document.getElementById('cl-name').value.trim().replace(/\s+/g, ' ');
+      if(!name){ msg.style.color = 'var(--red)'; msg.textContent = 'Type the client name.'; return; }
+      const all = await getClients();
+      if(all.some(c => c.id !== (editing && editing.id) && c.name.toLowerCase() === name.toLowerCase())){
+        msg.style.color = 'var(--red)'; msg.textContent = 'That client is already on the list.'; return; }
+      const rec = { id: editing ? editing.id : uid(), name,
+        adminIds: pa.picked().map(p => p.id), csIds: pc.picked().map(p => p.id),
+        updatedAt: new Date().toISOString(), updatedBy: currentAdminName() || 'admin' };
+      const next = editing ? all.map(c => c.id === rec.id ? rec : c) : all.concat([rec]);
+      this.disabled = true; this.textContent = 'Saving…';
+      if(await setList(K_CLIENTS, next)) renderClientsAdmin();
+      else { this.disabled = false; this.textContent = editing ? 'Save changes' : 'Add client'; msg.style.color = 'var(--red)'; msg.textContent = 'Could not save — try again.'; }
+    };
+    el.querySelectorAll('[data-cl-edit]').forEach(b => b.onclick = () => renderClientsAdmin(b.dataset.clEdit));
+    el.querySelectorAll('[data-cl-del]').forEach(b => b.onclick = async () => {
+      const c = clients.find(x => x.id === b.dataset.clDel);
+      if(!c || !confirm(`Remove ${c.name} from the client map?`)) return;
+      const all = await getClients();
+      if(await setList(K_CLIENTS, all.filter(x => x.id !== c.id))) renderClientsAdmin();
+    });
+  }
+
+  async function renderWorkerClients(body, worker){
+    body.innerHTML = '<div class="empty">Loading…</div>';
+    const [clients, workers] = await Promise.all([getClients(), getWorkers()]);
+    clients.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    const byId = new Map(workers.map(w => [w.id, w]));
+    const isMine = c => (c.adminIds || []).includes(worker.id) || (c.csIds || []).includes(worker.id);
+    const mineN = clients.filter(isMine).length;
+    // Their own clients first (highlighted), then everyone else's.
+    clients.sort((a, b) => isMine(b) - isMine(a) || String(a.name).localeCompare(String(b.name)));
+    body.innerHTML = `
+      <a class="backlink" href="#" id="wp-back">&lsaquo; Back to my dashboard</a>
+      <div class="eyebrow" style="margin-top:14px;margin-bottom:6px;">Clients · Pelanggan</div>
+      <div class="card" style="padding:12px 10px;">
+        <div style="font-weight:700;font-size:13.5px;margin-bottom:4px;">${mineN ? `You handle ${mineN} client${mineN === 1 ? '' : 's'} (highlighted, at the top) · Anda mengendalikan ${mineN} pelanggan` : 'All clients · Semua pelanggan'}</div>
+        ${clientGridHtml(clients, workers, { meId: worker.id })}
+      </div>`;
+    document.getElementById('wp-back').onclick = e => { e.preventDefault(); renderWorkerDashboard(body, worker); };
+    wireClientGrid(body);
   }
 
   async function renderReminders(){
