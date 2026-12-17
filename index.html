@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-17b';
+  const APP_BUILD = '2026-12-17c';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -7885,10 +7885,22 @@
       note: 'Closed day ' + date + ' — ' + t.title, date: todayStr(), at: subAt[t.id] || (date + 'T12:00:00+08:00') }));
     if(back.length && (await appendLedger(back)) === false) throw new Error('Could not take the points back — nothing was changed.');
     // 2. Submissions stay in the Log as history but stop counting.
-    for(const x of g.subs) await db.collection(SUBS_COLLECTION).doc(x.id).update({ voided: true, voidedWhy: 'day closed afterwards' });
+    // One still waiting for review is taken out of the Review queue as well:
+    // its task is about to be removed, so it could never be approved, and
+    // it would sit there for good. Marked rejected AND voided, so it does
+    // not count against the worker's Quality.
+    for(const x of g.subs){
+      const upd = { voided: true, voidedWhy: 'day closed afterwards' };
+      if(x.status === 'pending') Object.assign(upd, { status: 'rejected', reviewedAt: new Date().toISOString(),
+        reviewedBy: currentAdminName() || 'admin', reviewRemark: 'Day closed afterwards (day off) · Hari ditutup (cuti)' });
+      await db.collection(SUBS_COLLECTION).doc(x.id).update(upd);
+    }
     // 3. The day's tasks and fails go.
     if(g.targets.length) await applyTargetDeltas({ removeIds: g.targets.map(t => t.id) });
-    if(g.fails.length){ const all = await getFails(); const drop = new Set(g.fails.map(f => f.id)); await setFailsAndCounts(all.filter(f => !drop.has(f.id))); }
+    if(g.fails.length){
+      await removeFailsByTargetIds(g.fails.map(f => f.targetId).filter(Boolean));
+      if(g.fails.some(f => !f.targetId)){ const all = await getFails(); const drop = new Set(g.fails.map(f => f.id)); await setFailsAndCounts(all.filter(f => !drop.has(f.id))); }
+    }
     // 4. The closure itself, so the day reads as closed everywhere.
     const closures = await getHolidayClosures();
     if(!closures.some(c => c.date === date && (c.workerIds || []).includes(worker.id)))
@@ -7916,7 +7928,7 @@
       const label = { achieved: 'Approved', pending: 'Waiting for review', active: 'Not sent', failed: 'Failed' };
       box.innerHTML = `
         ${g.targets.map(t => `<div style="display:flex;justify-content:space-between;gap:8px;font-size:12.5px;padding:5px 0;border-top:1px solid var(--line);">
-          <span>${escapeHtml(t.title)}</span><span style="white-space:nowrap;color:var(--muted);">${label[t.status] || t.status}${t.status === 'achieved' ? ' · +' + t.points : ''}</span></div>`).join('')}
+          <span>${escapeHtml(t.title)}</span><span style="white-space:nowrap;color:var(--muted);">${(t.status === 'active' && g.subs.some(x => x.targetId === t.id && x.status === 'pending')) ? label.pending + ' (will be taken off Review)' : (label[t.status] || t.status)}${t.status === 'achieved' ? ' · +' + t.points : ''}</span></div>`).join('')}
         <div style="font-size:12.5px;margin:8px 0;"><b>${g.targets.length}</b> task${g.targets.length === 1 ? '' : 's'} · <b>${pts}</b> pts to take back${g.fails.length ? ' · ' + g.fails.length + ' fail' + (g.fails.length === 1 ? '' : 's') + ' to clear' : ''}</div>
         <button class="btn btn-sm" id="dc-go" style="background:var(--red);color:#fff;width:auto;">Close ${escapeHtml(dt.value)} for ${escapeHtml(chosen.name)}</button>
         <span id="dc-msg" style="font-size:12px;margin-left:8px;"></span>`;
