@@ -4156,6 +4156,41 @@
     }catch(e){ console.error('Could not update fail counts cache:', e); }
     return true;
   }
+  // Clears fail records by target id the same way an approval needs to, but
+  // safe against two writers touching the shared fails list at once.
+  //
+  // The list lives in one document for the whole team, and the old path
+  // (read it, filter it, write the whole thing back with setFailsAndCounts)
+  // was a plain read-then-write: if the 5am sweep failed someone else's task,
+  // or a second approval landed, in the gap between that read and that write,
+  // whichever write finished last silently threw the other one away. An
+  // approval could finish, tell the worker "approved", and still leave the
+  // stale fail sitting in the admin's Failed Yesterday card forever — with
+  // nothing in the UI to say it happened, only a console.error no one sees.
+  // A transaction reads and writes the same document atomically, so the
+  // second writer always starts from what the first one actually saved.
+  async function removeFailsByTargetIds(targetIds){
+    const ids = new Set((targetIds || []).filter(Boolean));
+    if(!ids.size) return false;
+    const ref = db.collection('appdata').doc(K_FAILS);
+    let changed = false, finalFails = null;
+    try{
+      await db.runTransaction(async tx => {
+        const doc = await tx.get(ref);
+        const current = doc.exists ? (doc.data().value || []) : [];
+        const kept = current.filter(f => !ids.has(f.targetId));
+        changed = kept.length !== current.length;
+        if(changed) tx.set(ref, { value: kept });
+        finalFails = kept;
+      });
+    }catch(e){ console.error('Could not clear fail(s) after approval:', e); return false; }
+    if(!changed) return false;
+    cacheDrop(K_FAILS); cachePut(K_FAILS, finalFails);
+    if(document.getElementById('admin-yfails')) fillYdayFails('admin-yfails');
+    try{ await saveDoc(K_FAIL_COUNTS, computeFailCounts(finalFails)); }
+    catch(e){ console.error('Could not update fail counts cache:', e); }
+    return true;
+  }
   // ---- Reviving a task that was failed by mistake ----
   // For when a worker's submission never went through and the deadline passed
   // before anyone noticed.
@@ -13975,12 +14010,7 @@
     // record the worker keeps seeing it under Missed tasks even though it was
     // accepted — and it still counts against their score.
     try{
-      const fails = await getFails();
-      const kept = fails.filter(f => f.targetId !== targetId);
-      if(kept.length !== fails.length){
-        await setFailsAndCounts(kept);
-        await recomputeAndPublishScores();
-      }
+      if(await removeFailsByTargetIds([targetId])) await recomputeAndPublishScores();
     }catch(e){ console.error('Could not clear fail after approval:', e); }
 
     return true;
@@ -14042,12 +14072,7 @@
     // the fails those jobs picked up is the same courtesy a single task gets
     // when it is approved after its deadline.
     try{
-      const fails = await getFails();
-      const kept = fails.filter(f => ids.indexOf(f.targetId) === -1);
-      if(kept.length !== fails.length){
-        await setFailsAndCounts(kept);
-        await recomputeAndPublishScores();
-      }
+      if(await removeFailsByTargetIds(ids)) await recomputeAndPublishScores();
     }catch(e){ console.error('Could not clear fails after approving the day:', e); }
     return true;
   }
