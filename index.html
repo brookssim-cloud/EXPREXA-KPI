@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-17c';
+  const APP_BUILD = '2026-12-17d';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -10446,8 +10446,11 @@
     const editing = editId ? clients.find(c => c.id === editId) : null;
     el.innerHTML = `
       <div class="card">
-        <h3>Client coverage</h3>
-        <div class="help">Who handles which client. Tap a client to change its people in the form below. Every worker can see this from their own page; only admins can change it.</div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <h3 style="margin:0;">Client coverage</h3>
+          <button class="btn btn-ghost btn-sm" id="cg-png" type="button">⬇ Download picture</button>
+        </div>
+        <div class="help" style="margin-top:6px;">Who handles which client. Tap a client to change its people in the form below. Every worker can see this from their own page; only admins can change it.</div>
         <div id="cg-host">${clientGridHtml(clients, workers, { editable: true })}</div>
       </div>
       <div class="card" id="cl-form-card">
@@ -10477,6 +10480,12 @@
           </div>`).join('') || '<div class="help">No clients yet. Add the first one above.</div>'}
       </div>`;
     wireClientGrid(el, id => renderClientsAdmin(id));
+    document.getElementById('cg-png').onclick = async function(){
+      this.disabled = true; const was = this.textContent; this.textContent = 'Making picture…';
+      try{ await downloadClientsPng(clients, workers); }
+      catch(e){ alert('Could not make the picture: ' + e.message); }
+      this.disabled = false; this.textContent = was;
+    };
     const pa = mountTagPicker('cla', people, editing ? editing.adminIds : []);
     const po = mountTagPicker('clo', people, editing ? (editing.opsIds || []) : []);
     const pc = mountTagPicker('clc', people, editing ? editing.csIds : []);
@@ -10504,6 +10513,114 @@
       const all = await getClients();
       if(await setList(K_CLIENTS, all.filter(x => x.id !== c.id))) renderClientsAdmin();
     });
+  }
+
+
+  // The whole client table as one PNG, drawn straight onto a canvas (no
+  // outside library): title and date, a row per client with its Admin,
+  // Operation and Customer service people as coloured name tags, any role
+  // with nobody flagged "none", and how many clients each person handles.
+  async function downloadClientsPng(clients, workers){
+    try{ if(document.fonts && document.fonts.ready) await document.fonts.ready; }catch(e){}
+    const byId = new Map(workers.map(w => [w.id, w]));
+    const list = clients.slice().sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    const W = 1500, PAD = 40, scale = 2;
+    const cols = [
+      { key: 'name', label: 'CLIENT', w: 330, head: '#F1F3F7', ink: '#475569' },
+      { key: 'adminIds', label: 'ADMIN', w: 380, head: '#E6EEFD', ink: '#1D4ED8', bg: '#E6EEFD' },
+      { key: 'opsIds', label: 'OPERATION', w: 360, head: '#FDF1DE', ink: '#A15C00', bg: '#FDF1DE' },
+      { key: 'csIds', label: 'CUSTOMER SERVICE', w: W - 2 * PAD - 330 - 380 - 360, head: '#E1F5EC', ink: '#0B7A55', bg: '#E1F5EC' } ];
+    const measure = document.createElement('canvas').getContext('2d');
+    const TAG_FONT = '600 17px Inter, sans-serif', NAME_FONT = '700 19px "Space Grotesk", Inter, sans-serif';
+    const TAG_H = 30, TAG_GAP = 8, CELL_PAD = 14;
+    // Lay out tags in a cell; returns lines of {text,w} and the cell height.
+    const layTags = (names, width) => {
+      measure.font = TAG_FONT;
+      const lines = [[]]; let x = 0;
+      names.forEach(n => {
+        let t = n; let tw = measure.measureText(t).width + 24;
+        while(tw > width && t.length > 4){ t = t.slice(0, -2); tw = measure.measureText(t + '…').width + 24; if(tw <= width) t += '…'; }
+        if(x && x + tw > width){ lines.push([]); x = 0; }
+        lines[lines.length - 1].push({ text: t, w: tw }); x += tw + TAG_GAP;
+      });
+      return { lines, h: lines.length * (TAG_H + TAG_GAP) - TAG_GAP };
+    };
+    const wrapText = (text, width, font) => {
+      measure.font = font; const words = String(text).split(/\s+/); const out = []; let cur = '';
+      words.forEach(w => { const t = cur ? cur + ' ' + w : w; if(measure.measureText(t).width > width && cur){ out.push(cur); cur = w; } else cur = t; });
+      if(cur) out.push(cur); return out;
+    };
+    const rows = list.map(c => {
+      const cells = cols.slice(1).map(col => {
+        const names = (c[col.key] || []).filter(id => byId.has(id)).map(id => byId.get(id).name)
+          .sort((a, b) => a.localeCompare(b));
+        return names.length ? { names, ...layTags(names, col.w - 2 * CELL_PAD) } : { names: [], none: true, lines: [], h: TAG_H };
+      });
+      const nameLines = wrapText(c.name, cols[0].w - 2 * CELL_PAD, NAME_FONT);
+      const h = Math.max(TAG_H, nameLines.length * 26, ...cells.map(x => x.h)) + 2 * CELL_PAD;
+      return { c, cells, nameLines, h };
+    });
+    // Workload chips at the bottom.
+    const load = new Map();
+    list.forEach(c => [...new Set([...(c.adminIds || []), ...(c.opsIds || []), ...(c.csIds || [])])].forEach(id => { if(byId.has(id)) load.set(id, (load.get(id) || 0) + 1); }));
+    const loadItems = [...load.entries()].sort((a, b) => b[1] - a[1] || String(byId.get(a[0]).name).localeCompare(String(byId.get(b[0]).name)))
+      .map(([id, n]) => byId.get(id).name + '  ' + n);
+    const loadLay = layTags(loadItems, W - 2 * PAD);
+    const gaps = list.filter(c => ['adminIds', 'opsIds', 'csIds'].some(k => !(c[k] || []).some(id => byId.has(id)))).length;
+    const HEAD = 120, THEAD = 46;
+    const H = HEAD + THEAD + rows.reduce((a, r) => a + r.h, 0) + (loadItems.length ? 60 + loadLay.h : 0) + 70;
+    const cv = document.createElement('canvas'); cv.width = W * scale; cv.height = H * scale;
+    const g = cv.getContext('2d'); g.scale(scale, scale);
+    const pill = (x, y, w, h, r, fill) => { g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r); g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); g.fillStyle = fill; g.fill(); };
+    g.fillStyle = '#FFFFFF'; g.fillRect(0, 0, W, H);
+    // Title band
+    g.fillStyle = '#14213D'; g.fillRect(0, 0, W, 92);
+    g.fillStyle = '#FFFFFF'; g.font = '700 32px "Space Grotesk", Inter, sans-serif'; g.textBaseline = 'middle';
+    g.fillText('EXPREXA · Client coverage', PAD, 46);
+    g.fillStyle = '#F2A93B'; g.font = '500 18px Inter, sans-serif'; g.textAlign = 'right';
+    g.fillText(fmtDayMY(todayStr()) + ' ' + todayStr().slice(0, 4) + ' · ' + list.length + ' clients', W - PAD, 46); g.textAlign = 'left';
+    g.font = '600 16px Inter, sans-serif';
+    g.fillStyle = gaps ? '#B42318' : '#0B7A55';
+    g.fillText(gaps ? gaps + ' client' + (gaps === 1 ? '' : 's') + ' missing a role' : '✓ Every client covered', PAD, 108);
+    // Table head
+    let x = PAD, y = HEAD;
+    cols.forEach(col => { g.fillStyle = col.head; g.fillRect(x, y, col.w, THEAD); g.fillStyle = col.ink; g.font = '700 15px Inter, sans-serif'; g.fillText(col.label, x + CELL_PAD, y + THEAD / 2); x += col.w; });
+    y += THEAD;
+    rows.forEach((r, i) => {
+      if(i % 2) { g.fillStyle = '#FAFBFD'; g.fillRect(PAD, y, W - 2 * PAD, r.h); }
+      g.fillStyle = '#14213D'; g.font = NAME_FONT;
+      r.nameLines.forEach((ln, k) => g.fillText(ln, PAD + CELL_PAD, y + CELL_PAD + 13 + k * 26));
+      let cx = PAD + cols[0].w;
+      r.cells.forEach((cell, k) => {
+        const col = cols[k + 1];
+        if(cell.none){
+          g.font = '700 15px Inter, sans-serif'; const tw = g.measureText('none').width + 24;
+          pill(cx + CELL_PAD, y + CELL_PAD, tw, TAG_H, 15, '#FDECEA'); g.fillStyle = '#B42318'; g.fillText('none', cx + CELL_PAD + 12, y + CELL_PAD + TAG_H / 2);
+        } else {
+          g.font = TAG_FONT;
+          cell.lines.forEach((ln, li) => { let tx = cx + CELL_PAD; ln.forEach(t => {
+            const ty = y + CELL_PAD + li * (TAG_H + TAG_GAP);
+            pill(tx, ty, t.w, TAG_H, 15, col.bg); g.fillStyle = col.ink; g.fillText(t.text, tx + 12, ty + TAG_H / 2); tx += t.w + TAG_GAP; }); });
+        }
+        cx += col.w;
+      });
+      g.fillStyle = '#E8EBF1'; g.fillRect(PAD, y + r.h - 1, W - 2 * PAD, 1);
+      y += r.h;
+    });
+    if(loadItems.length){
+      y += 34; g.fillStyle = '#64748B'; g.font = '700 14px Inter, sans-serif'; g.fillText('CLIENTS EACH PERSON HANDLES', PAD, y); y += 20;
+      g.font = TAG_FONT;
+      loadLay.lines.forEach((ln, li) => { let tx = PAD; ln.forEach(t => { const ty = y + li * (TAG_H + TAG_GAP);
+        pill(tx, ty, t.w, TAG_H, 15, '#F1F3F7'); g.fillStyle = '#14213D'; g.fillText(t.text, tx + 12, ty + TAG_H / 2); tx += t.w + TAG_GAP; }); });
+      y += loadLay.h;
+    }
+    g.fillStyle = '#94A3B8'; g.font = '500 13px Inter, sans-serif'; g.fillText('Exprexa Performance · ' + new Date().toLocaleString('en-GB', { timeZone: 'Asia/Kuala_Lumpur' }), PAD, H - 26);
+    const blob = await new Promise(res => cv.toBlob(res, 'image/png'));
+    if(!blob) throw new Error('the picture could not be made on this device');
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a'); a.href = url; a.download = 'EXPREXA-client-coverage-' + todayStr() + '.png';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
   }
 
   async function renderWorkerClients(body, worker){
