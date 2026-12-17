@@ -776,7 +776,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-16e';
+  const APP_BUILD = '2026-12-17b';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -3665,36 +3665,48 @@
       return extra.length;
     }catch(e){ console.error('Weekly twin repair skipped:', e); return 0; }
   }
-  async function healFailedButApproved(){
-    if(_failedApprovedHealed) return 0;
-    _failedApprovedHealed = true;
+  // onlyRejected: the second pass, run straight after the daily close. Only
+  // a task failed as "rejected" (work was sent in) can have an approval on
+  // file, so only those are checked then, to keep the reads down.
+  async function healFailedButApproved(onlyRejected){
+    if(!onlyRejected){
+      if(_failedApprovedHealed) return 0;
+      _failedApprovedHealed = true;
+    }
     try{
       const targets = await getListStrict(K_TARGETS);
-      const twinFixed = await healFailsWithApprovedTwin();
-      const suspects = targets.filter(t => t.status === 'failed' && !t.isAfterHours);
-      if(!suspects.length) return twinFixed;
+      const twinFixed = onlyRejected ? 0 : await healFailsWithApprovedTwin();
+      const approvedFor = async id => {
+        const snap = await db.collection(SUBS_COLLECTION).where('targetId', '==', id).get();
+        return snap.docs.map(d => d.data()).filter(x => x && x.submittedAt && x.status === 'approved')
+          .sort((a,b) => String(b.submittedAt).localeCompare(String(a.submittedAt)))[0] || null;
+      };
+      const suspects = targets.filter(t => t.status === 'failed' && !t.isAfterHours && (!onlyRejected || t.failKind === 'rejected'));
       const fix = {};
       for(const t of suspects){
-        const snap = await db.collection(SUBS_COLLECTION).where('targetId', '==', t.id).get();
-        const subs = snap.docs.map(d => d.data()).filter(x => x && x.submittedAt)
-          .sort((a,b) => String(b.submittedAt).localeCompare(String(a.submittedAt)));
-        const approved = subs.find(x => x.status === 'approved');
+        const approved = await approvedFor(t.id);
         if(approved){
           const on = String(approved.reviewedAt || approved.submittedAt || '').slice(0, 10) || todayStr();
           fix[t.id] = { status: 'achieved', achievedAt: on, failedAt: null, failKind: null };
         }
       }
-      const ids = Object.keys(fix);
-      if(!ids.length) return twinFixed;
-      await applyTargetDeltas({ statusChanges: fix });
+      // The close can fail a day's task and take it off the list in the same
+      // pass, leaving only its fail record. A recent "rejected" fail whose task
+      // is gone is checked against the submissions directly, so an approval
+      // on file still clears it.
       const fails = await getFails();
-      const kept = fails.filter(f => !fix[f.targetId]);
-      if(kept.length !== fails.length){
-        await setFailsAndCounts(kept);
-        await recomputeAndPublishScores();
-      }
-      adminLog('Repaired approved tasks shown as failed', ids.length + ' task(s)', 'review');
-      return ids.length;
+      const here = new Set(targets.map(t => t.id));
+      const cutoff = Date.now() - 3 * 864e5;
+      const orphans = fails.filter(f => f.failKind === 'rejected' && f.targetId && !here.has(f.targetId)
+        && !fix[f.targetId] && f.type !== 'sidequest' && new Date(f.failedAt || 0).getTime() > cutoff);
+      const drop = new Set();
+      for(const f of orphans){ if(await approvedFor(f.targetId)) drop.add(f.targetId); }
+      const ids = Object.keys(fix);
+      if(!ids.length && !drop.size) return twinFixed;
+      if(ids.length) await applyTargetDeltas({ statusChanges: fix });
+      if(await removeFailsByTargetIds([...ids, ...drop])) await recomputeAndPublishScores();
+      adminLog('Repaired approved tasks shown as failed', (ids.length + drop.size) + ' task(s)', 'review');
+      return ids.length + drop.size;
     }catch(e){ console.error('Approved-but-failed repair skipped:', e); return 0; }
   }
   async function healTotalsDaily(){
@@ -10153,6 +10165,10 @@
     try{
       await generateDailyTargets();
       if(bar) bar.style.display = 'none';
+      // The repair at page open runs before this close, so a task the close
+      // has just failed although its work was approved would wait for the
+      // next visit. Check those now.
+      await healFailedButApproved(true);
       fillYdayFails('admin-yfails');
       // After the day's tasks and yesterday's fails are in place.
       refreshScoresIfDue(30);
@@ -13972,7 +13988,17 @@
       : null;
     // Merge, so a page that started generating before this approval can't
     // write the old 'active' status back over it.
-    await applyTargetDeltas({ statusChanges: { [targetId]: { status:'achieved', achievedAt: todayStr() } } });
+    //
+    // If marking the task does not land (a dropped connection, or a write
+    // that kept losing to another device), stop here. Carrying on used to
+    // pay the points and mark the submission approved while the task itself
+    // stayed open, so the 5am close failed it as "rejected" even though the
+    // reviewer had approved it (Dec 2026, a head's approvals).
+    const marked = await applyTargetDeltas({ statusChanges: { [targetId]: { status:'achieved', achievedAt: todayStr() } } });
+    if(marked === false){
+      showFbError('This task could not be marked approved, so nothing was changed. Check the connection and approve it again.');
+      return false;
+    }
 
     // Stamp the ledger entry with when the WORKER submitted, not when this
     // approval happened — leaderboard ties are broken by who got there first,
