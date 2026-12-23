@@ -345,6 +345,13 @@
   .logtable td{padding:9px 10px; border-top:1px solid var(--line); font-size:12.5px; vertical-align:middle;}
   .logtable tr:first-child td{border-top:none;}
   .log-table-thumb{width:38px; height:38px; border-radius:8px; object-fit:cover; cursor:pointer; border:1px solid var(--line); display:block;}
+  .log-proof{display:flex; align-items:center; gap:5px; width:81px;}
+  .log-proof img, .log-proof .sub-photo-slot{margin-top:0 !important;}
+  .log-proof .sub-photo-slot{width:38px; height:38px; border-radius:8px; border:1px solid var(--line); background:var(--paper); font-size:0 !important;}
+  .log-file-tile{width:38px; height:38px; border-radius:8px; border:1px solid var(--line); background:var(--paper); display:flex; flex-direction:column; align-items:center; justify-content:center; gap:1px; padding:0; cursor:pointer; font-family:inherit; flex:0 0 auto;}
+  .log-file-tile .i{font-size:15px; line-height:1;}
+  .log-file-tile .x{font-size:8.5px; font-weight:700; letter-spacing:.3px; color:var(--muted); line-height:1;}
+  .log-file-tile:hover{border-color:var(--ink);}
   .log-thumb{width:64px; height:64px; border-radius:8px; object-fit:cover; flex-shrink:0; cursor:pointer; border:1px solid var(--line); background:#eee;}
   .log-body{flex:1; min-width:0;}
   .log-title{font-weight:600; font-size:13.5px;}
@@ -776,7 +783,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-18a';
+  const APP_BUILD = '2026-12-23a';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -2567,6 +2574,16 @@
     const icon = (f.kind || fileKind(f) || 'pdf') === 'pdf' ? '📄' : '📊';
     return `<button type="button" class="btn btn-ghost btn-sm" data-pdf="${escapeHtml(f.id)}" data-pdf-name="${escapeHtml(f.name || 'file.pdf')}"
       style="margin-top:8px;width:auto;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${icon} ${escapeHtml(f.name || 'file.pdf')}${f.bytes ? ' · ' + fmtBytes(f.bytes) : ''}</button>`;
+  }
+  // Small square tile (same size as a photo thumbnail) for tables: the
+  // full file name and size show on hover / long-press instead of in a wide button.
+  function pdfTileHtml(f){
+    if(!f || !f.id) return '';
+    const kind = f.kind || fileKind(f) || 'pdf';
+    const name = f.name || 'file.pdf';
+    const ext = (name.match(/\.([a-z0-9]{2,4})$/i) || [,kind])[1].toUpperCase();
+    return `<button type="button" class="log-file-tile" data-pdf="${escapeHtml(f.id)}" data-pdf-name="${escapeHtml(name)}"
+      title="${escapeHtml(name)}${f.bytes ? ' · ' + fmtBytes(f.bytes) : ''}"><span class="i">${kind === 'pdf' ? '📄' : '📊'}</span><span class="x">${escapeHtml(ext)}</span></button>`;
   }
   async function openPdf(id, name){
     // A PDF opens in a new tab. An Excel file cannot be shown in a browser,
@@ -6193,6 +6210,7 @@
               points: t.points, period: 'Daily',
               status: 'active', createdAt: today, templateId: t.id, isDaily: true,
               requiresPhoto: t.requiresPhoto !== false, requiresPdf: !!t.requiresPdf,
+              order: t.order || null,
               // Carried onto the task itself, not read from the template at
               // review time: changing who reviews a task from tomorrow should
               // not silently move submissions already waiting in someone's
@@ -8681,9 +8699,16 @@
         if(r && r.id !== t.id) return { locked:true, needsReply:true, replyOn: r };
       }
       if(!t.isDaily || t.createdAt!==todayStr_) return { locked:false };
-      const myTier = pointTiers.indexOf(t.points);
-      const earlierTierTasks = myDailyToday.filter(x => pointTiers.indexOf(x.points) < myTier);
-      const unmet = earlierTierTasks.filter(x => !hasBeenSubmitted(x));
+      // With an Order set, today's tasks go in that order: each waits for
+      // every task with a lower number. Unnumbered tasks come after all the
+      // numbered ones, and among themselves keep the old rule (lowest points
+      // first). With no numbers at all, this is the old rule unchanged.
+      const rank = x => x.order ? [0, x.order] : [1, pointTiers.indexOf(x.points)];
+      const before = (a, b) => a[0] < b[0] || (a[0] === b[0] && a[1] < b[1]);
+      const mine = rank(t);
+      const earlierTierTasks = myDailyToday.filter(x => before(rank(x), mine));
+      const unmet = earlierTierTasks.filter(x => !hasBeenSubmitted(x))
+        .sort((a, b) => before(rank(a), rank(b)) ? -1 : before(rank(b), rank(a)) ? 1 : 0);
       if(unmet.length===0) return { locked:false };
       return { locked:true, waitingOn: unmet.map(x=>x.title) };
     }
@@ -9131,6 +9156,15 @@
     // creates them. Showing them in the targets list as well would read as
     // two different things to do.
     const listTargets = myTargets.filter(t => !doIds.has(t.id) && !t.isAfterHours);
+    // Today's daily tasks are shown in the order they must be done (Order
+    // number, then the unnumbered by points), in the same places in the list.
+    (() => {
+      const slots = [], todays = [];
+      listTargets.forEach((t, i) => { if(t.isDaily && t.createdAt === todayStr_){ slots.push(i); todays.push(t); } });
+      if(!todays.some(t => t.order)) return;
+      todays.sort((a, b) => (a.order || 1e9) - (b.order || 1e9) || (a.points - b.points));
+      slots.forEach((pos, k) => { listTargets[pos] = todays[k]; });
+    })();
     // Counted from the full target list, not myTargets: that one holds only
     // active tasks plus today's approvals, so an entry approved on Monday
     // would vanish from the cap by Tuesday and the week's limit would never
@@ -9200,7 +9234,7 @@
       const lockNote = lockInfo.needsReply
         ? `<div style="font-size:10.5px;color:var(--amber-dark);margin-top:2px;">🔒 Reply to the remark on this task first (${escapeHtml(lockInfo.replyOn.isWeekly ? 'last week' : (taskDayLabel(lockInfo.replyOn) || 'earlier'))}) · Balas catatan pada tugasan ini dahulu</div>`
         : lockInfo.locked
-        ? `<div style="font-size:10.5px;color:var(--amber-dark);margin-top:2px;">🔒 Submit "${escapeHtml(lockInfo.waitingOn[0])}"${lockInfo.waitingOn.length>1 ? ` (and ${lockInfo.waitingOn.length-1} other lower-point task${lockInfo.waitingOn.length>2?'s':''})` : ''} first</div>` : '';
+        ? `<div style="font-size:10.5px;color:var(--amber-dark);margin-top:2px;">🔒 Submit "${escapeHtml(lockInfo.waitingOn[0])}"${lockInfo.waitingOn.length>1 ? ` (and ${lockInfo.waitingOn.length-1} other earlier task${lockInfo.waitingOn.length>2?'s':''})` : ''} first</div>` : '';
 
       return `
         <div class="target-item">
@@ -13153,6 +13187,8 @@
         <div class="rt-last">
           <div class="field" style="margin-bottom:0;"><label>Points</label>
             <input type="number" id="rt-points" placeholder="e.g. 15" min="1"></div>
+          <div class="field" style="margin-bottom:0;"><label>Order <span style="font-weight:400;color:var(--muted);">— optional</span></label>
+            <input type="number" id="rt-order" placeholder="1 = first" min="1"></div>
           <label class="rt-photo">
             <input type="checkbox" id="rt-requires-photo" checked style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
             Requires a proof photo on submission
@@ -13162,6 +13198,9 @@
           <input type="checkbox" id="rt-requires-pdf"  style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
           Requires a PDF or Excel file
         </label>
+        <div class="help" style="margin:-2px 0 10px;"><b>Order:</b> number a person's daily tasks 1, 2, 3… and each one stays locked
+          until the one before it has been sent. Tasks with no number come after all the numbered ones,
+          lowest points first. Leave every task blank to keep the old rule (lowest points first).</div>
         <button class="btn btn-amber btn-block" id="rt-add">Add Daily Target</button>
         <div id="rt-msg" style="margin-top:8px;font-size:12.5px;"></div>
         <div class="field" style="margin-top:14px;">
@@ -13296,6 +13335,7 @@
       const points = parseInt(document.getElementById('rt-points').value, 10);
       const requiresPhoto = document.getElementById('rt-requires-photo').checked;
       const requiresPdf = document.getElementById('rt-requires-pdf').checked;
+      const order = parseInt(document.getElementById('rt-order').value, 10) > 0 ? parseInt(document.getElementById('rt-order').value, 10) : null;
       const msg = document.getElementById('rt-msg');
       if(!title || !points || points<=0){ msg.style.color='var(--red)'; msg.textContent='Please fill in a description and valid points.'; return; }
       this.disabled = true; this.textContent = 'Adding…';
@@ -13306,15 +13346,15 @@
       // it. That also means it follows the person if their role changes,
       // which is the point of making it theirs.
       templates.push(byWorker
-        ? {id: uid(), workerId, role, title, titleMs, points, requiresPhoto, requiresPdf, reviewerId}
-        : {id: uid(), role, title, titleMs, points, requiresPhoto, requiresPdf, reviewerId});
+        ? {id: uid(), workerId, role, title, titleMs, points, requiresPhoto, requiresPdf, reviewerId, order}
+        : {id: uid(), role, title, titleMs, points, requiresPhoto, requiresPdf, reviewerId, order});
       const ok = await setList(K_ROLE_TEMPLATES, templates);
       if(ok){
         // Push it out immediately — create today's task instance right now for
         // every worker in this role, instead of waiting for someone to next
         // load a page (which is what would normally trigger generation).
         await generateDailyTargets();
-        document.getElementById('rt-title').value=''; document.getElementById('rt-points').value='';
+        document.getElementById('rt-title').value=''; document.getElementById('rt-points').value=''; document.getElementById('rt-order').value='';
         document.getElementById('rt-title-ms').value='';
         document.getElementById('rt-requires-photo').checked = true;
         document.getElementById('rt-requires-pdf').checked = false;
@@ -13634,7 +13674,7 @@
         if(dismissedKeys.has(w.id + '::' + t.id)) return;
         add.push({ id: uid(), workerId: w.id, title: t.title, titleMs: t.titleMs || '',
           points: t.points, period: 'Daily', status: 'active', createdAt: gone.date, templateId: t.id,
-          isDaily: true, requiresPhoto: t.requiresPhoto !== false, reviewerId: t.reviewerId || null });
+          isDaily: true, requiresPhoto: t.requiresPhoto !== false, reviewerId: t.reviewerId || null, order: t.order || null });
       });
     });
     if(!add.length) return 0;
@@ -13829,12 +13869,12 @@
     el.innerHTML = Object.keys(byRole).sort().map(role=>`
       <div style="margin-bottom:8px;">
         <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:0.04em;margin-bottom:4px;">${escapeHtml(role)}</div>
-        ${byRole[role].sort((a,b)=> b.points - a.points).map(t=>{
+        ${byRole[role].sort((a,b)=> (a.order || 1e9) - (b.order || 1e9) || b.points - a.points).map(t=>{
           const needsPhoto = t.requiresPhoto !== false;
           return `
           <div style="padding:9px 0;border-top:1px solid var(--line);">
             <div class="ledger-row" style="border-top:none;padding:0;">
-              <div class="ledger-note">${escapeHtml(t.title)} <span style="font-size:10.5px;color:${needsPhoto?'var(--muted)':'var(--amber-dark)'};">${t.requiresPdf ? '📄 PDF / Excel required' : (needsPhoto?'📷 Photo required':'✏️ Note only')}</span>
+              <div class="ledger-note">${t.order ? `<span style="display:inline-block;min-width:20px;text-align:center;font-size:11px;font-weight:700;color:#fff;background:var(--ink);border-radius:999px;padding:1px 6px;margin-right:4px;">${t.order}</span>` : ''}${escapeHtml(t.title)} <span style="font-size:10.5px;color:${needsPhoto?'var(--muted)':'var(--amber-dark)'};">${t.requiresPdf ? '📄 PDF / Excel required' : (needsPhoto?'📷 Photo required':'✏️ Note only')}</span>
                 ${t.workerId ? `<span style="font-size:10.5px;color:var(--amber-dark);font-weight:700;">&middot; ${
                   escapeHtml(nameById[t.workerId] || 'someone no longer here')} only</span>` : ''}
                 ${t.reviewerId ? `<span style="font-size:10.5px;color:var(--amber-dark);">&middot; reviewed by ${
@@ -13909,6 +13949,8 @@
             <div class="rt-last" style="margin-bottom:10px;">
               <div class="field" style="margin-bottom:0;"><label>Points</label>
                 <input type="number" id="rt-edit-points-${templateId}" value="${t.points}" min="1"></div>
+              <div class="field" style="margin-bottom:0;"><label>Order</label>
+                <input type="number" id="rt-edit-order-${templateId}" value="${t.order || ''}" min="1" placeholder="none"></div>
               <label class="rt-photo" style="font-size:12.5px;">
                 <input type="checkbox" id="rt-edit-photo-${templateId}" ${needsPhoto && !t.requiresPdf?'checked':''} style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
                 Requires a proof photo on submission
@@ -13965,6 +14007,8 @@
           const newWorkerId = byWorker
             ? document.getElementById('rt-edit-worker-'+templateId).value : null;
           const newReviewerId = document.getElementById('rt-edit-reviewer-'+templateId).value || null;
+          const ordRaw = parseInt(document.getElementById('rt-edit-order-'+templateId).value, 10);
+          const newOrder = ordRaw > 0 ? ordRaw : null;
           if(!newTitle || !newPoints || newPoints<=0) return;
           this.disabled = true; this.textContent = 'Saving…';
           const all = await getRoleTemplates();
@@ -13973,6 +14017,7 @@
             all[idx].title = newTitle; all[idx].points = newPoints; all[idx].requiresPhoto = newRequiresPhoto; all[idx].requiresPdf = newRequiresPdf;
             all[idx].titleMs = newMs;
             all[idx].reviewerId = newReviewerId;
+            all[idx].order = newOrder;
             const wasPinnedTo = all[idx].workerId || null;
             all[idx].workerId = newWorkerId;
             await setList(K_ROLE_TEMPLATES, all);
@@ -14000,7 +14045,7 @@
                 return;
               }
               fieldChanges[t.id] = { title: newTitle, points: newPoints,
-                requiresPhoto: newRequiresPhoto, requiresPdf: newRequiresPdf, reviewerId: newReviewerId };
+                requiresPhoto: newRequiresPhoto, requiresPdf: newRequiresPdf, reviewerId: newReviewerId, order: newOrder };
             });
             if(Object.keys(fieldChanges).length) await applyTargetDeltas({ fieldChanges });
             if(dropIds.length) await applyTargetDeltas({ removeIds: dropIds });
@@ -15128,7 +15173,7 @@
     el.innerHTML = `
       <div class="eyebrow" style="margin-bottom:10px;">Showing ${filtered.length} of ${subs.length} loaded &middot; tap a photo to view full size</div>
       <table class="logtable">
-        <thead><tr><th>Photo</th><th>Task</th><th>Worker</th><th>Date</th><th>Time</th><th>Status</th><th>Note</th></tr></thead>
+        <thead><tr><th style="width:92px;">Photo / file</th><th>Task</th><th>Worker</th><th>Date</th><th>Time</th><th>Status</th><th>Note</th></tr></thead>
         <tbody id="log-tbody"></tbody>
       </table>
       ${logDone
@@ -15144,12 +15189,12 @@
     tbody.innerHTML = sorted.map(s=>{
       const w = workerMap[s.workerId]; const t = targetMap[s.targetId];
       const dt = new Date(s.submittedAt);
-      const photoCell = s._extra
-        ? (s._extra.hasPhoto === false && s._extra.file ? pdfChipHtml(s._extra.file)
-          : `<div class="log-table-thumb" data-xw-logphoto="${escapeHtml(s._extra.id)}" style="display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--muted);background:var(--paper);">…</div>` + (s._extra.file ? pdfChipHtml(s._extra.file) : ''))
+      const photoCell = '<div class="log-proof">' + (s._extra
+        ? (s._extra.hasPhoto === false && s._extra.file ? pdfTileHtml(s._extra.file)
+          : `<div class="log-table-thumb" data-xw-logphoto="${escapeHtml(s._extra.id)}" style="display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--muted);background:var(--paper);">…</div>` + (s._extra.file ? pdfTileHtml(s._extra.file) : ''))
         : (s.hasPhoto || s.photo || s.file)
-        ? (lazyPhotoSlot(s, 'log-table-thumb') || '')
-        : `<div class="log-table-thumb" style="display:flex;align-items:center;justify-content:center;font-size:15px;color:var(--muted);background:var(--paper);">📝</div>`;
+        ? (((s.hasPhoto || s.photo) ? lazyPhotoSlotInner(s, 'log-table-thumb') : '') + pdfTileHtml(s.file))
+        : `<div class="log-table-thumb" style="display:flex;align-items:center;justify-content:center;font-size:15px;color:var(--muted);background:var(--paper);">📝</div>`) + '</div>';
       return `
         <tr>
           <td>${photoCell}</td>
