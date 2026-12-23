@@ -783,7 +783,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-23a';
+  const APP_BUILD = '2026-12-23b';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -3703,7 +3703,12 @@
       for(const t of suspects){
         const approved = await approvedFor(t.id);
         if(approved){
-          const on = String(approved.reviewedAt || approved.submittedAt || '').slice(0, 10) || todayStr();
+          // Malaysia's day, same as the points entry written at approval
+          // (todayStr). Slicing the UTC timestamp put an approval made
+          // before 8am a day early, so the task and its points no longer
+          // matched up and the points check read it as unpaid.
+          const when = approved.reviewedAt || approved.submittedAt;
+          const on = when ? todayStrFromDate(new Date(when)) : todayStr();
           fix[t.id] = { status: 'achieved', achievedAt: on, failedAt: null, failKind: null };
         }
       }
