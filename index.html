@@ -217,6 +217,7 @@
   .sub-card{background:var(--card); border-radius:12px; border:1px solid var(--line); padding:14px; margin-bottom:12px;}
   .sub-top{display:flex; justify-content:space-between; align-items:flex-start; gap:10px; margin-bottom:10px;}
   .sub-title{font-weight:600; font-size:13.5px;}
+  .day-chip.makeup{background:#FFF1D6; color:#8A5200;}
   .day-chip{display:inline-block; margin-left:6px; padding:1px 8px; border-radius:999px; background:#EEF2FA; color:#3A4A6B; font-family:inherit; font-size:11px; font-weight:700; white-space:nowrap; vertical-align:1px;}
   .sub-meta{font-size:11.5px; color:var(--muted); margin-top:2px;}
   .sub-photo{width:100%; max-height:260px; object-fit:cover; border-radius:10px; border:1px solid var(--line); margin-bottom:10px; display:block; cursor:pointer;}
@@ -783,7 +784,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-23b';
+  const APP_BUILD = '2026-12-24a';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -1357,6 +1358,22 @@
   function taskDayChip(t, s){
     const l = taskDayLabel(t, s);
     return l ? ` <span class="day-chip">${escapeHtml(l)}</span>` : '';
+  }
+  // A make-up task sits on today's list, often beside today's copy of the
+  // very same task, so it says which missed day it stands in for. Ones made
+  // before this was recorded, and one-off tasks, say when they were added.
+  function makeUpLabel(t){
+    if(!t || !t.isRevived) return '';
+    const day = d => { const dt = new Date(d); return isNaN(dt.getTime()) ? '' : dt.toLocaleDateString('en-MY',
+      { weekday:'short', day:'numeric', month:'short', timeZone:'Asia/Kuala_Lumpur' }); };
+    const missed = t.revivedForDate ? day(t.revivedForDate + 'T00:00:00+08:00') : '';
+    if(missed) return 'Make-up for ' + (t.isWeekly ? 'week of ' : '') + missed;
+    const added = t.revivedAt ? day(t.revivedAt) : '';
+    return 'Make-up task' + (added ? ' · added ' + added : '');
+  }
+  function makeUpChip(t){
+    const l = makeUpLabel(t);
+    return l ? ` <span class="day-chip makeup">${escapeHtml(l)}</span>` : '';
   }
   // Has the list for this date closed? In the gap nothing is live and
   // everything up to and including yesterday has just closed.
@@ -4995,9 +5012,14 @@
     // vanish from the worker's list. Detaching makes it a standalone make-up
     // task standing beside today's work rather than competing with it. The
     // original template is kept for reference only.
+    // The day that was missed. A make-up that was itself missed and revived
+    // again keeps the first day, not the day of the failed make-up.
+    const missedDay = fail.revivedForDate || (existing && existing.revivedForDate) || fail.taskDate
+      || (type === 'weekly' ? fail.weekOf : null)
+      || (fail.failedAt ? todayStrFromDate(new Date(fail.failedAt)) : null);
     const detach = (type === 'daily' || type === 'weekly')
-      ? { templateId: null, isRevived: true }
-      : { isRevived: true };
+      ? { templateId: null, isRevived: true, revivedForDate: missedDay || null }
+      : { isRevived: true, revivedForDate: missedDay || null };
 
     // applyTargetDeltas reports failure by returning false rather than
     // throwing, so it has to be checked — otherwise a revive that never wrote
@@ -6119,7 +6141,7 @@
         // or submitted in time but rejected and not fixed before the deadline.
         // Worth telling apart — one is a no-show, the other is a quality miss.
         const kind = t.everSubmitted ? 'rejected' : 'expired';
-        newFails.push({ id: uid(), workerId: t.workerId, title: t.title, points: t.points, type: 'daily', failKind: kind, taskDate: t.createdAt, targetId: t.id, templateId: t.templateId || null, requiresPhoto: t.requiresPhoto !== false, failedAt: at,
+        newFails.push({ id: uid(), workerId: t.workerId, title: t.title, points: t.points, type: 'daily', failKind: kind, taskDate: t.createdAt, targetId: t.id, ...(t.revivedForDate ? { revivedForDate: t.revivedForDate } : {}), templateId: t.templateId || null, requiresPhoto: t.requiresPhoto !== false, failedAt: at,
           reason: kind === 'rejected' ? 'submitted but rejected, not resubmitted before the list closed at 5am' : 'never submitted before the list closed at 5am' });
         t.status = 'failed';
         t.failedAt = at;
@@ -6145,7 +6167,7 @@
         targetsChanged = true;
         const atW = new Date().toISOString();
         const kindW = t.everSubmitted ? 'rejected' : 'expired';
-        newFails.push({ id: uid(), workerId: t.workerId, title: t.title, points: t.points, type: 'weekly', failKind: kindW, taskDate: t.weekOf, targetId: t.id, templateId: t.templateId || null, weekOf: t.weekOf, requiresPhoto: t.requiresPhoto !== false, failedAt: atW,
+        newFails.push({ id: uid(), workerId: t.workerId, title: t.title, points: t.points, type: 'weekly', failKind: kindW, taskDate: t.weekOf, targetId: t.id, ...(t.revivedForDate ? { revivedForDate: t.revivedForDate } : {}), templateId: t.templateId || null, weekOf: t.weekOf, requiresPhoto: t.requiresPhoto !== false, failedAt: atW,
           reason: kindW === 'rejected' ? 'submitted but rejected, not resubmitted before the Sunday 9pm deadline' : 'never submitted before the Sunday 9pm deadline' });
         t.status = 'failed';
         t.failedAt = atW;
@@ -9248,7 +9270,7 @@
               <div class="target-title${msFor(t) ? ' has-ms' : ''}"${
                 msFor(t) ? ` data-ms="${t.id}" title="Tap for Bahasa Malaysia"` : ''}>${escapeHtml(t.title)}</div>
               ${msFor(t) ? `<div class="target-ms" id="ms-${t.id}" hidden>${escapeHtml(msFor(t))}</div>` : ''}
-              <div class="target-meta">${t.period}${t.isDaily && t.createdAt && t.createdAt !== _todayStr ? taskDayChip(t) : ''}${t.isRevived ? ' &middot; <span style="color:var(--amber-dark);font-weight:600;">Make-up task</span>' : ''} ${statusBadge ? '&middot; '+statusBadge : ''}</div>
+              <div class="target-meta">${t.period}${t.isDaily && t.createdAt && t.createdAt !== _todayStr ? taskDayChip(t) : ''}${makeUpChip(t)} ${statusBadge ? '&middot; '+statusBadge : ''}</div>
               ${expiryNote}
               ${lockNote}
               ${lastSub && lastSub.reviewRemark ? `<div style="font-size:10.5px;margin-top:3px;color:${lastSub.status==='rejected'?'var(--red)':'var(--green)'};">💬 ${escapeHtml(lastSub.reviewRemark)}</div>` : ''}
@@ -9560,7 +9582,7 @@
       <div class="eyebrow" style="margin-top:18px;margin-bottom:10px;">With your sub heads · view only (${bySubHeads.length})</div>
       ${bySubHeads.map(s => { const t = targetById[s.targetId]; const r = workerById[reviewerIdFor(s, t, workerById)] || {};
         return `<div class="card" style="margin-bottom:10px;opacity:.85;">
-          <div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:13.5px;">${t?escapeHtml(t.title):(s.taskTitle?escapeHtml(s.taskTitle):'(task no longer exists)')}${taskDayChip(t, s)}</div>
+          <div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:13.5px;">${t?escapeHtml(t.title):(s.taskTitle?escapeHtml(s.taskTitle):'(task no longer exists)')}${taskDayChip(t, s)}${makeUpChip(t)}</div>
           <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">${escapeHtml(nameById[s.workerId]||'Unknown')} &middot; ${new Date(s.submittedAt).toLocaleString()}${t?` &middot; +${t.points} pts`:''}</div>
           ${lazyPhotoSlot(s, 'sub-photo') || ''}
           ${s.note ? `<div class="sub-note" style="margin-top:8px;">${escapeHtml(s.note)}</div>` : ''}
@@ -9614,7 +9636,7 @@
       }
       return `
         <div class="card" style="margin-bottom:12px;">
-          <div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:14px;">${t?escapeHtml(t.title):(s.taskTitle?escapeHtml(s.taskTitle):'(task no longer exists)')}${taskDayChip(t, s)}</div>
+          <div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:14px;">${t?escapeHtml(t.title):(s.taskTitle?escapeHtml(s.taskTitle):'(task no longer exists)')}${taskDayChip(t, s)}${makeUpChip(t)}</div>
           <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">${escapeHtml(nameById[s.workerId]||'Unknown')} &middot; ${dt.toLocaleString()}${t?` &middot; +${t.points} pts`:''}</div>
           ${lazyPhotoSlot(s, 'sub-photo') || `<div class="help" style="margin-top:8px;margin-bottom:0;">No photo required for this task.</div>`}
           ${s.note ? `<div class="sub-note" style="margin-top:8px;">${escapeHtml(s.note)}</div>` : ''}
@@ -14103,7 +14125,7 @@
             <div><div class="target-title">${escapeHtml(t.title)}</div>
             <div class="target-meta">${w?escapeHtml(w.name):'—'} &middot; ${t.period}${
               dayLabel(t) ? ' &middot; ' + escapeHtml(dayLabel(t)) : ''}${
-              t.isRevived ? ' &middot; <span style="color:var(--amber-dark);font-weight:600;">Make-up task</span>' : ''
+              makeUpChip(t)
             } ${badge?'&middot; '+badge:''}</div></div>
             <div class="target-pts">+${t.points} pts</div>
           </div>
@@ -14877,7 +14899,7 @@
         return `
         <div class="sub-card">
           <div class="sub-top">
-            <div><div class="sub-title">${t ? escapeHtml(t.title) : (s.taskTitle ? escapeHtml(s.taskTitle) : '(task no longer on file)')}${taskDayChip(t, s)}</div>
+            <div><div class="sub-title">${t ? escapeHtml(t.title) : (s.taskTitle ? escapeHtml(s.taskTitle) : '(task no longer on file)')}${taskDayChip(t, s)}${makeUpChip(t)}</div>
             <div class="sub-meta">${whoLine}</div>
             ${t && t.isAfterHours ? `<div class="sub-meta" style="color:var(--amber);font-weight:700;">
               ${t.isProblem ? 'Problem solver' : 'After-hours help'} · ${escapeHtml(ahWhen(t))}</div>` : ''}</div>
