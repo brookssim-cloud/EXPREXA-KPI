@@ -784,7 +784,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-24a';
+  const APP_BUILD = '2026-12-24b';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -1367,10 +1367,12 @@
     const day = d => { const dt = new Date(d); return isNaN(dt.getTime()) ? '' : dt.toLocaleDateString('en-MY',
       { weekday:'short', day:'numeric', month:'short', timeZone:'Asia/Kuala_Lumpur' }); };
     const missed = t.revivedForDate ? day(t.revivedForDate + 'T00:00:00+08:00') : '';
-    if(missed) return 'Make-up for ' + (t.isWeekly ? 'week of ' : '') + missed;
+    if(missed) return 'Make-up task · failed ' + (t.isWeekly ? 'week of ' : '') + missed;
     const added = t.revivedAt ? day(t.revivedAt) : '';
-    return 'Make-up task' + (added ? ' · added ' + added : '');
+    return 'Make-up task' + (added ? (cameFromFail(t) ? ' · revived ' : ' · added ') + added : '');
   }
+  // Brought back from a fail, as opposed to a one-off task an admin typed in.
+  function cameFromFail(t){ return !!t && !!t.isRevived && (!!t.revivedFromFail || 'revivedFromTemplateId' in t); }
   function makeUpChip(t){
     const l = makeUpLabel(t);
     return l ? ` <span class="day-chip makeup">${escapeHtml(l)}</span>` : '';
@@ -14132,8 +14134,24 @@
           ${t.status==='active' && !pending ? `<div class="target-actions">
             <button class="btn btn-amber btn-sm" data-achieve="${t.id}">Mark Achieved</button>
             <button class="btn btn-ghost btn-sm" data-remove="${t.id}">Remove</button></div>` : ''}
+          ${cameFromFail(t) && !t.revivedForDate && t.status==='active' ? `<label style="display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12px;color:var(--muted);">Failed on
+            <input type="date" data-faildate="${t.id}" max="${todayStr()}" style="padding:5px 8px;border:1.5px solid var(--line);border-radius:8px;font-family:inherit;font-size:12.5px;">
+            <button class="btn btn-ghost btn-sm" data-faildate-save="${t.id}">Save date</button></label>` : ''}
         </div>`;
     }).join('') + `</div>`;
+    // Tasks revived before the failed date was kept: the admin fills it in.
+    listEl.querySelectorAll('[data-faildate-save]').forEach(btn=>{
+      btn.onclick = async ()=>{
+        const id = btn.dataset.faildateSave;
+        const val = listEl.querySelector(`[data-faildate="${id}"]`).value;
+        const task = sorted.find(x => x.id === id);
+        if(!val || !task || val > todayStr()){ alert('Choose the date the task failed.'); return; }
+        btn.disabled = true; btn.textContent = 'Saving…';
+        const ok = await applyTargetDeltas({ fieldChanges: { [id]: { revivedForDate: task.isWeekly ? mondayOfWeekMY(val) : val } } });
+        if(!ok){ btn.disabled = false; btn.textContent = 'Save date'; alert('Could not save the date — try again.'); return; }
+        drawTargetList(document.getElementById('t-filter').value, workers);
+      };
+    });
     listEl.querySelectorAll('[data-achieve]').forEach(btn=>{
       btn.onclick = async ()=>{
         btn.disabled = true; btn.textContent='Saving…';
