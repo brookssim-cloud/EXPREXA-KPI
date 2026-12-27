@@ -784,7 +784,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-24b';
+  const APP_BUILD = '2026-12-27a';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -1945,7 +1945,7 @@
     cachePut(key, value);
     // A month of completed work changed, so the summary built from those
     // months is out of date. See getDoneSummary.
-    if(/^perf-targets-done-\d{4}-\d{2}$/.test(key)) await invalidateDoneSummary();
+    if(/^perf-targets-done-\d{4}-\d{2}(\.\d+)?$/.test(key)) await invalidateDoneSummary();
   }
   async function setList(key, val){
     try{
@@ -2903,6 +2903,78 @@
     try{ return new TextEncoder().encode(JSON.stringify(v)).length; }catch(e){ return 0; }
   }
 
+  // ---- A month in several parts ----
+  // One document per month was not enough: with 40-odd people a single month
+  // of finished tasks passed the soft limit before the month was over. The
+  // sweep then (correctly) refused to add to it, so finished work stayed in
+  // the working document until THAT hit Firestore's 1 MiB ceiling and no
+  // task could be saved at all. So a month may now span several documents:
+  // '2026-12', '2026-12.2', '2026-12.3'... each listed in the month index
+  // like any other, so everything that walks the index reads them all.
+  const isSizeError = e => /exceeds the maximum allowed size|longer than 1048|maximum allowed size of/i.test(String((e && e.message) || e || ''));
+  const partMonth = k => String(k || '').slice(0, 7);
+  const partNo = k => Number(String(k || '').slice(8)) || 1;
+  const partsOf = (index, wanted) => index.filter(k => wanted.has(partMonth(k)));
+  // Files entries into a month, into whichever part has room, and returns
+  // the ids that were read back from a part afterwards. Only those may be
+  // removed from where they came from. `suffixOnly` never uses the plain
+  // 'YYYY-MM' name: the live ledger's own month must not have one.
+  async function fileIntoMonth({ month, items, docFor, indexKey, suffixOnly }){
+    const index = await getListStrict(indexKey);
+    const mine = index.filter(k => partMonth(k) === month).sort((a, b) => partNo(a) - partNo(b));
+    const already = new Set();
+    for(const k of mine) (await getListStrict(docFor(k))).forEach(x => already.add(x.id));
+    let left = items.filter(x => !already.has(x.id));
+    const used = [];
+    let i = 0, last = mine.length ? Math.max(...mine.map(partNo)) : 0;
+    while(left.length){
+      let k = mine[i++];
+      const fresh = !k;
+      if(fresh){
+        last += 1;
+        k = (last === 1 && !suffixOnly) ? month : month + '.' + last;
+      }
+      const ref = db.collection('appdata').doc(docFor(k));
+      let took = null;
+      cacheDrop(docFor(k));
+      await db.runTransaction(async tx => {
+        const d = await tx.get(ref);
+        const cur = d.exists ? (d.data().value || []) : [];
+        const have = new Set(cur.map(x => x.id));
+        let size = sizeOfValue(cur);
+        took = new Set();
+        const next = cur.slice();
+        for(const x of left){
+          if(have.has(x.id)){ took.add(x.id); continue; }
+          const n = sizeOfValue(x) + 1;
+          if(size + n > DOC_SOFT_LIMIT) break;
+          size += n; next.push(x); took.add(x.id);
+        }
+        if(next.length !== cur.length) tx.set(ref, { value: next });
+      });
+      cacheDrop(docFor(k));
+      if(took.size) used.push(k);
+      else if(fresh) break;                        // one entry too big for a document of its own
+      left = left.filter(x => !took.has(x.id));
+    }
+    // Listed before anything is removed from its old home, so no reader can
+    // ever find an entry in neither place.
+    if(used.some(k => !index.includes(k))){
+      const iref = db.collection('appdata').doc(indexKey);
+      await db.runTransaction(async tx => {
+        const d = await tx.get(iref);
+        const cur = d.exists ? (d.data().value || []) : [];
+        tx.set(iref, { value: Array.from(new Set(cur.concat(used))).sort() });
+      });
+      cacheDrop(indexKey);
+    }
+    const landed = new Set();
+    const want = new Set(items.map(x => x.id));
+    for(const k of new Set(mine.concat(used)))
+      (await getListStrict(docFor(k))).forEach(x => { if(want.has(x.id)) landed.add(x.id); });
+    return landed;
+  }
+
   async function getDoneMonths(){ return getList(K_TARGETS_DONE_INDEX); }
   // Completed work, from every month on file.
   async function getDoneTargets(){
@@ -3069,7 +3141,7 @@
   //                   back out again.
   //   skipDupCheck  – skip the identity check on `add`. Only for putting a
   //                   task back where it came from.
-  async function applyTargetDeltas({ removeIds = [], statusChanges = {}, fieldChanges = {}, add = [], skipped = null, workingOnly = false, skipDupCheck = false, blockedFails = null }){
+  async function applyTargetDeltas({ removeIds = [], statusChanges = {}, fieldChanges = {}, add = [], skipped = null, workingOnly = false, skipDupCheck = false, blockedFails = null, _rescued = false }){
     const ref = db.collection('appdata').doc(K_TARGETS);
     cacheDrop(K_TARGETS);   // written below by transaction, not saveDoc
     const rm = new Set(removeIds);
@@ -3130,6 +3202,14 @@
       });
       cacheDrop(K_TARGETS);
     }catch(e){
+      // The working document is full. Move the finished work out of it and
+      // try the same change once more, whoever is asking.
+      if(isSizeError(e) && !_rescued && !workingOnly){
+        let freed = 0;
+        try{ freed = await sweepCompletedTargets(); }
+        catch(e2){ console.error('Could not make room in the task list:', e2); }
+        if(freed) return applyTargetDeltas({ removeIds, statusChanges, fieldChanges, add, skipped, workingOnly, skipDupCheck, blockedFails, _rescued: true });
+      }
       showFbError('Could not save target changes: ' + e.message);
       return false;
     }
@@ -3169,7 +3249,7 @@
         // Still finished, still this month: leave it where it is. Anything
         // else goes back to the working document, and the next sweep files
         // it again if it belongs somewhere.
-        if(doneMonthOf(out) === m) kept.push(out);
+        if(doneMonthOf(out) === partMonth(m)) kept.push(out);
         else bringBack.push(out);
       });
       await setList(key, kept);
@@ -3268,31 +3348,13 @@
     if(!movable.length) return 0;
     const byMonth = {};
     movable.forEach(t => { (byMonth[doneMonthOf(t)] = byMonth[doneMonthOf(t)] || []).push(t); });
-    const months = (await getDoneMonths()).slice();
+    // Copied, listed in the index and read back before anything is removed.
     const moved = [];
     for(const m of Object.keys(byMonth).sort()){
-      const key = doneDocFor(m);
-      const current = await getListStrict(key);
-      const have = new Set(current.map(t => t.id));
-      const next = current.concat(byMonth[m].filter(t => !have.has(t.id)));
-      // Splitting one document into several is pointless if a month is
-      // allowed to grow into the same wall. It shouldn't happen — pruning
-      // below keeps a month to about 30 days of work — but if it does, say
-      // so and leave the tasks where they are rather than losing the write.
-      if(sizeOfValue(next) > DOC_SOFT_LIMIT){
-        console.warn('Month document ' + m + ' is near the size limit — not moving more into it.');
-        continue;
-      }
-      await setList(key, next);
-      // Read it back before removing anything. Dropping a task on the
-      // strength of a write nobody confirmed is how one disappears.
-      const landed = new Set((await getListStrict(key)).map(t => t.id));
+      const landed = await fileIntoMonth({ month: m, items: byMonth[m], docFor: doneDocFor, indexKey: K_TARGETS_DONE_INDEX });
       byMonth[m].forEach(t => { if(landed.has(t.id)) moved.push(t.id); });
-      if(months.indexOf(m) < 0) months.push(m);
     }
     if(!moved.length) return 0;
-    months.sort();
-    await setList(K_TARGETS_DONE_INDEX, months);
     await applyTargetDeltas({ removeIds: moved, workingOnly: true });
     // The tasks have now left the working document, which the summary
     // leaves out of its count — rebuild it from the settled state.
@@ -3483,8 +3545,22 @@
       Promise.all(months.map(m => getList(ledgerDocFor(m)))),
       getList(K_LEDGER)
     ]);
-    return past.flat().concat(live);
+    // An entry caught mid-move sits in both places for a moment: count it once.
+    const seen = new Set();
+    return past.flat().concat(live).filter(e => e && (!e.id || (!seen.has(e.id) && seen.add(e.id))));
   }
+  // This calendar month in full. The live document used to hold all of it;
+  // a busy month now sets its older days aside in parts.
+  async function getLedgerThisMonth(){
+    const parts = partsOf(await getList(K_LEDGER_INDEX), new Set([monthNow()]));
+    const lists = await Promise.all(parts.map(k => getList(ledgerDocFor(k))).concat(getList(K_LEDGER)));
+    const seen = new Set();
+    return lists.flat().filter(e => e && !seen.has(e.id) && seen.add(e.id));
+  }
+  // Past this size the live ledger sheds everything older than eight days.
+  // Those days are only needed for history; the last few are read all the time.
+  const LEDGER_LIVE_LIMIT = 600 * 1024;
+  const LEDGER_KEEP_DAYS = 8;
 
   // Move anything from a previous month out of the live document. Safe to
   // run at any time and safe to run twice.
@@ -3503,7 +3579,10 @@
     _rolling = (async () => {
       const live = await getListStrict(K_LEDGER);
       const now = monthNow();
-      const old = live.filter(e => { const m = monthOf(e); return m && m < now; });
+      const keepFrom = addDaysMY(todayStr(), -LEDGER_KEEP_DAYS);
+      const heavy = sizeOfValue(live) > LEDGER_LIVE_LIMIT;
+      const old = live.filter(e => { const m = monthOf(e);
+        return m && (m < now || (heavy && m === now && String(e.date || e.at).slice(0, 10) < keepFrom)); });
       if(!old.length) return false;
 
       const byMonth = new Map();
@@ -3512,20 +3591,16 @@
         if(!byMonth.has(m)) byMonth.set(m, []);
         byMonth.get(m).push(e);
       });
+      const moved = new Set();
       for(const [m, list] of byMonth){
-        const key = ledgerDocFor(m);
-        const have = await getListStrict(key);
-        const seen = new Set(have.map(x => x.id));
-        await saveDoc(key, have.concat(list.filter(x => !seen.has(x.id))));
+        const landed = await fileIntoMonth({ month: m, items: list, docFor: ledgerDocFor, indexKey: K_LEDGER_INDEX, suffixOnly: m === now });
+        list.forEach(e => { if(landed.has(e.id)) moved.add(e.id); });
       }
-      const known = await getListStrict(K_LEDGER_INDEX);
-      await saveDoc(K_LEDGER_INDEX,
-        Array.from(new Set(known.concat(Array.from(byMonth.keys())))).sort());
+      if(!moved.size) return false;
 
       // Shortened in a transaction, so an award landing at this exact
       // moment is kept rather than overwritten.
       const ref = db.collection('appdata').doc(K_LEDGER);
-      const moved = new Set(old.map(e => e.id));
       cacheDrop(K_LEDGER);
       await db.runTransaction(async tx => {
         const doc = await tx.get(ref);
@@ -3668,8 +3743,7 @@
       const working = await getList(K_TARGETS);
       const cand = working.filter(t => t && t.isWeekly && t.weekOf && t.weekOf >= since && t.status !== 'achieved');
       if(!cand.length) return 0;
-      const have = new Set(await getDoneMonths());
-      const ms = [...new Set([since.slice(0, 7), today.slice(0, 7), addDaysMY(today, -20).slice(0, 7)])].filter(m => have.has(m));
+      const ms = partsOf(await getDoneMonths(), new Set([since.slice(0, 7), today.slice(0, 7), addDaysMY(today, -20).slice(0, 7)]));
       const done = new Set();
       for(const m of ms) (await getList(doneDocFor(m))).forEach(x => {
         if(x && x.isWeekly && x.status === 'achieved' && x.weekOf) done.add(x.workerId + '::' + (x.templateId || x.title) + '::' + x.weekOf);
@@ -3783,7 +3857,7 @@
       if(_rolledFor !== monthNow()){
         if(await rollLedger() !== null) _rolledFor = monthNow();
       }
-      await db.runTransaction(async tx => {
+      const write = () => db.runTransaction(async tx => {
         const doc = await tx.get(ref);
         const current = doc.exists ? (doc.data().value || []) : [];
         // Guard against a retry adding the same entry twice.
@@ -3794,6 +3868,14 @@
         ledger = current.concat(toAdd);
         tx.set(ref, { value: ledger });
       });
+      try{ await write(); }
+      catch(e){
+        // Full: set the older days aside and try once more.
+        if(!isSizeError(e) || !(await rollLedger())) throw e;
+        await write();
+      }
+      // Getting heavy: have the next award set the older days aside.
+      if(sizeOfValue(ledger) > LEDGER_LIVE_LIMIT) _rolledFor = '';
       cacheDrop(K_LEDGER);
     }catch(e){
       showFbError('Could not award points: ' + e.message);
@@ -4316,7 +4398,8 @@
       if(v && v.date === yday && v.v === 6 && !(v.hasAny && await dayTopWiped())){ cachePut(K_DAY_TOP, v); return v; }
       const m = yday.slice(0, 7);
       const live = await getListStrict(K_LEDGER);
-      const past = m === monthNow() ? [] : await getListStrict(ledgerDocFor(m));
+      const past = m === monthNow() ? [] : (await Promise.all(
+        partsOf(await getListStrict(K_LEDGER_INDEX), new Set([m])).map(k => getListStrict(ledgerDocFor(k))))).flat();
       const workers = await getWorkers();
       const active = new Map(workers.map(w => [w.id, w]));
       const sum = {}, lastAt = {}, seen = new Set();
@@ -4532,10 +4615,10 @@
     }catch(e){ console.error('Perfect streak:', e); return null; }
   }
   // Problem Solver of the Month: most approved problem-solver logs this
-  // calendar month. The live ledger holds exactly the current month.
+  // calendar month, including any days already set aside in parts.
   async function getProblemTop(){
     try{
-      const [ledger, workers] = await Promise.all([getList(K_LEDGER), getWorkers()]);
+      const [ledger, workers] = await Promise.all([getLedgerThisMonth(), getWorkers()]);
       const active = new Map(workers.filter(w => !w.disabled).map(w => [w.id, w]));
       const by = {};
       ledger.forEach(l => {
@@ -6266,8 +6349,7 @@
       archivedWeekly = new Set();
       try{
         const ms = [...new Set([thisWeekMonday.slice(0, 7), today.slice(0, 7)])];
-        const have = new Set(await getDoneMonths());
-        for(const m of ms){ if(!have.has(m)) continue;
+        for(const m of partsOf(await getDoneMonths(), new Set(ms))){
           (await getList(doneDocFor(m))).forEach(x => { if(x && x.isWeekly && x.weekOf === thisWeekMonday) archivedWeekly.add(x.workerId + '::' + x.templateId); });
         }
       }catch(e){ console.error('Weekly archive check skipped:', e); }
@@ -6458,7 +6540,14 @@
     // Merge rather than overwrite, so anything approved while this was running
     // survives.
     const _blockedFails = [];
-    if(targetsChanged) await applyTargetDeltas({ removeIds: dRemove, statusChanges: dStatus, add: dAdd, blockedFails: _blockedFails });
+    if(targetsChanged){
+      const saved = await applyTargetDeltas({ removeIds: dRemove, statusChanges: dStatus, add: dAdd, blockedFails: _blockedFails });
+      // The tasks are still open on file, so their fails must not be written
+      // either. They used to be: every time anyone opened the app the same
+      // misses were recorded again, and five people ended up with 80 each.
+      // Nothing is lost — the next pass that can save picks it all up.
+      if(!saved) return;
+    }
     // Approved while this was running: not a miss, so no fail record either.
     if(_blockedFails.length){
       const _b = new Set(_blockedFails);
@@ -6485,10 +6574,19 @@
     // time, so the miss was real.
     // Fails recorded against a day that cannot be real go the same way as
     // the ghost tasks above — those were never misses, they were a clock.
-    const keptFails = existingFails.filter(f =>
+    let keptFails = existingFails.filter(f =>
       !invalidAcceptIds.has(f.targetId) &&
       !(f.type !== 'sidequest' && isGhostDay(f.taskDate || f.weekOf)));
     const failsRemoved = keptFails.length !== existingFails.length;
+    // One miss, one record. Clears the repeats described above and stops two
+    // devices closing the day together from recording it twice.
+    const failKey = f => f.targetId ? [f.workerId, f.targetId, f.type || '', f.taskDate || f.weekOf || ''].join('|') : null;
+    const seenFail = new Set();
+    const once = f => { const k = failKey(f); if(!k) return true; if(seenFail.has(k)) return false; seenFail.add(k); return true; };
+    const nKept = keptFails.length;
+    keptFails = keptFails.filter(once);
+    if(keptFails.length !== nKept) failsRepaired = true;
+    for(let i = newFails.length - 1; i >= 0; i--) if(!once(newFails[i])) newFails.splice(i, 1);
     if(newFails.length>0 || failsRemoved || failsRepaired) await setFailsAndCounts(keptFails.concat(newFails));
     // A removed fail changes someone's reliability — republish so the
     // leaderboard reflects it without waiting for an admin to open Scores.
@@ -7919,10 +8017,10 @@
   // ---- Close a day after the fact, undoing what was done on it ----
   async function dayCloseGather(workerId, date){
     const working = await getList(K_TARGETS);
-    const months = new Set(await getDoneMonths());
+    const months = await getDoneMonths();
     const m1 = date.slice(0, 7), m2 = addDaysMY(date, 3).slice(0, 7);
     let archived = [];
-    for(const m of new Set([m1, m2])) if(months.has(m)) archived = archived.concat(await getList(doneDocFor(m)));
+    for(const m of partsOf(months, new Set([m1, m2]))) archived = archived.concat(await getList(doneDocFor(m)));
     const seen = new Set();
     const targets = working.concat(archived).filter(t => t && t.workerId === workerId && t.isDaily && t.createdAt === date && !t.isAfterHours
       && !seen.has(t.id) && seen.add(t.id));
