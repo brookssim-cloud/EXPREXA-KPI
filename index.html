@@ -784,7 +784,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-27a';
+  const APP_BUILD = '2026-12-27b';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -3824,6 +3824,62 @@
       return ids.length + drop.size;
     }catch(e){ console.error('Approved-but-failed repair skipped:', e); return 0; }
   }
+  // ---- Storage warning ----
+  // Firestore refuses any document over 1 MiB, and the first anyone knew of
+  // it was the morning nothing would save. Once a day the first admin screen
+  // to open measures every list and shares the result; from 80% full, every
+  // admin sees it, which leaves days rather than minutes to do something.
+  // The month documents are left out: they are filled to a set size on
+  // purpose and then a new one is started.
+  const K_STORAGE_CHECK = 'perf-storage-check';
+  const STORAGE_WARN_PCT = 80;
+  const STORAGE_NAMES = { 'perf-targets':'Task list', 'perf-ledger':'Points ledger', 'perf-fails':'Fail records',
+    'perf-redemptions-v2':'Reward redemptions', 'perf-sidequests':'Challenger tasks', 'perf-workers':'Workers',
+    'perf-settings':'Settings', 'perf-targets-done-summary':'Finished-work summary' };
+  let _storageLooked = false;
+  async function measureStorage(){
+    // Set the ledger's older days aside first if it is due, so the warning is
+    // only ever about something the app could not put right itself.
+    await rollLedger();
+    const snap = await db.collection('appdata').get();
+    const list = snap.docs.filter(d => !/-\d{4}-\d{2}(\.\d+)?$/.test(d.id))
+      .map(d => ({ k: d.id, pct: Math.round(sizeOfValue(d.data()) / 1048576 * 100) }))
+      .sort((a, b) => b.pct - a.pct).slice(0, 5);
+    const out = { date: todayStr(), at: new Date().toISOString(), list };
+    try{ await saveDoc(K_STORAGE_CHECK, out); }catch(e){ console.error('Could not share the storage check:', e); }
+    return out;
+  }
+  function drawStorage(res){
+    const el = document.getElementById('admin-storage'), note = document.getElementById('admin-storage-note');
+    const nameOf = k => STORAGE_NAMES[k] || k.replace(/^perf-/, '').replace(/-/g, ' ');
+    const top = res.list[0];
+    if(note) note.textContent = top ? ` · Storage: fullest is ${nameOf(top.k)}, ${top.pct}%` : '';
+    if(!el) return;
+    const hot = res.list.filter(x => x.pct >= STORAGE_WARN_PCT);
+    if(!hot.length){ el.innerHTML = ''; return; }
+    el.innerHTML = `<div style="margin:10px 0 0;padding:12px 14px;background:#FFF3DD;border:1.5px solid #E9B44C;border-radius:12px;color:#7A4A00;font-size:13px;line-height:1.5;">
+      <strong>⚠️ Storage almost full</strong><br>${hot.map(x => `${escapeHtml(nameOf(x.k))}: <strong>${x.pct}%</strong>`).join(' · ')}<br>
+      ${hot.some(x => x.pct >= 100) ? 'This list can no longer save. Get it fixed today.' : 'Everything still works. At 100% this list stops saving, so get it fixed in the next few days.'}
+      <div style="margin-top:8px;"><button type="button" class="btn btn-ghost btn-sm" id="storage-again">Check again</button></div></div>`;
+    document.getElementById('storage-again').onclick = async function(){
+      this.disabled = true; this.textContent = 'Checking…';
+      try{ drawStorage(await measureStorage()); }
+      catch(e){ this.disabled = false; this.textContent = 'Check again'; }
+    };
+  }
+  async function checkStorageDaily(){
+    try{
+      const d = await db.collection('appdata').doc(K_STORAGE_CHECK).get();
+      const v = d.exists ? d.data().value : null;
+      if(v && v.date === todayStr() && Array.isArray(v.list)){ drawStorage(v); return; }
+      if(_storageLooked) return;
+      _storageLooked = true;
+      // After the day's tidying, so it reports what is left, not what is
+      // about to be moved, and never slows the screen opening.
+      await new Promise(r => setTimeout(r, 20000));
+      drawStorage(await measureStorage());
+    }catch(e){ console.error('Storage check skipped:', e); }
+  }
   async function healTotalsDaily(){
     if(_totalsHealChecked) return;
     _totalsHealChecked = true;
@@ -4031,7 +4087,7 @@
     // the one most likely to have been lost.
     const [quests, live, done, fails] = await Promise.all([
       getListStrict(K_SIDEQUESTS), getListStrict(K_TARGETS),
-      getDoneTargets(), getListStrict(K_FAILS)]);
+      getDoneTargets(), getFailsStrict()]);
     const targets = live.concat(done);
     const known = new Set(quests.map(q => q.id));
     const bag = {};
@@ -4101,7 +4157,36 @@
     });
   }
   async function getDismissed(){ return getList(K_DISMISSED); }
-  async function getFails(){ return getList(K_FAILS); }
+  // The fail records run for the whole season. Once the live document gets
+  // heavy, anything older than eight days is set aside in month documents
+  // (perf-fails-YYYY-MM), the same way as finished tasks and points. Everyone
+  // reads through here, so nobody has to know about the split.
+  const K_FAILS_INDEX = 'perf-fails-index';
+  const failsDocFor = k => 'perf-fails-' + k;
+  const FAILS_LIVE_LIMIT = 400 * 1024;
+  const FAILS_KEEP_DAYS = 8;
+  const mergeFails = lists => { const seen = new Set();
+    return lists.flat().filter(f => f && (!f.id || (!seen.has(f.id) && seen.add(f.id)))); };
+  async function getFailsStrict(){
+    const months = await getListStrict(K_FAILS_INDEX);
+    return mergeFails(await Promise.all(months.map(k => getListStrict(failsDocFor(k))).concat(getListStrict(K_FAILS))));
+  }
+  // Set when a read came back incomplete. Saving "everything except this one"
+  // from an incomplete list would delete the part that did not load.
+  let _failsPartial = false;
+  async function getFails(){
+    const one = async k => { const hit = cacheGet(k); return hit !== undefined ? hit : _copy(await getListStrict(k)); };
+    try{
+      const months = await one(K_FAILS_INDEX);
+      const out = mergeFails(await Promise.all(months.map(k => one(failsDocFor(k))).concat(one(K_FAILS))));
+      _failsPartial = false;
+      return out;
+    }catch(e){
+      _failsPartial = true;
+      showFbError('Could not load data from Firebase: ' + e.message);
+      return [];
+    }
+  }
 
   // ---- Quality issues ----
   // Work that was approved at the time but turned out to be wrong days or
@@ -4281,8 +4366,40 @@
   // Single write path, so the cache can't be updated in one place and missed
   // in another. Pass the already-merged full list.
   async function setFailsAndCounts(fails){
-    const ok = await setList(K_FAILS, fails);
-    if(!ok) return false;
+    if(_failsPartial){
+      showFbError('The fail records did not load fully, so nothing was changed. Refresh and try again.');
+      return false;
+    }
+    try{
+      const want = new Set(fails.map(f => f.id));
+      const index = await getListStrict(K_FAILS_INDEX);
+      const filed = new Set(), stay = [];
+      for(const k of index){
+        const part = await getListStrict(failsDocFor(k));
+        const kept = part.filter(f => want.has(f.id));
+        if(kept.length !== part.length) await saveDoc(failsDocFor(k), kept);
+        kept.forEach(f => filed.add(f.id));
+        if(kept.length) stay.push(k);
+      }
+      if(stay.length !== index.length) await saveDoc(K_FAILS_INDEX, stay);
+      let live = fails.filter(f => !filed.has(f.id));
+      if(sizeOfValue(live) > FAILS_LIVE_LIMIT){
+        const from = addDaysMY(todayStr(), -FAILS_KEEP_DAYS);
+        const byMonth = {};
+        live.forEach(f => {
+          const d = String(f.taskDate || f.weekOf || f.failedAt || '').slice(0, 10);
+          if(/^\d{4}-\d{2}-\d{2}$/.test(d) && d < from) (byMonth[d.slice(0, 7)] = byMonth[d.slice(0, 7)] || []).push(f);
+        });
+        const moved = new Set();
+        for(const m of Object.keys(byMonth).sort())
+          (await fileIntoMonth({ month: m, items: byMonth[m], docFor: failsDocFor, indexKey: K_FAILS_INDEX })).forEach(id => moved.add(id));
+        live = live.filter(f => !moved.has(f.id));
+      }
+      await saveDoc(K_FAILS, live);
+    }catch(e){
+      showFbError('Could not save to Firebase: ' + e.message);
+      return false;
+    }
     // A revive or a backdated closure takes a fail away: the admin's
     // "Failed yesterday" card follows at once, from the list just saved.
     if(document.getElementById('admin-yfails')) fillYdayFails('admin-yfails');
@@ -4307,20 +4424,26 @@
   async function removeFailsByTargetIds(targetIds){
     const ids = new Set((targetIds || []).filter(Boolean));
     if(!ids.size) return false;
-    const ref = db.collection('appdata').doc(K_FAILS);
     let changed = false, finalFails = null;
     try{
-      await db.runTransaction(async tx => {
-        const doc = await tx.get(ref);
-        const current = doc.exists ? (doc.data().value || []) : [];
-        const kept = current.filter(f => !ids.has(f.targetId));
-        changed = kept.length !== current.length;
-        if(changed) tx.set(ref, { value: kept });
-        finalFails = kept;
-      });
+      const keys = [K_FAILS].concat((await getListStrict(K_FAILS_INDEX)).map(failsDocFor));
+      for(const key of keys){
+        const ref = db.collection('appdata').doc(key);
+        cacheDrop(key);
+        let hit = false;
+        await db.runTransaction(async tx => {
+          const doc = await tx.get(ref);
+          const current = doc.exists ? (doc.data().value || []) : [];
+          const kept = current.filter(f => !ids.has(f.targetId));
+          hit = kept.length !== current.length;
+          if(hit) tx.set(ref, { value: kept });
+        });
+        cacheDrop(key);
+        if(hit) changed = true;
+      }
+      if(changed) finalFails = await getFailsStrict();
     }catch(e){ console.error('Could not clear fail(s) after approval:', e); return false; }
     if(!changed) return false;
-    cacheDrop(K_FAILS); cachePut(K_FAILS, finalFails);
     if(document.getElementById('admin-yfails')) fillYdayFails('admin-yfails');
     try{ await saveDoc(K_FAIL_COUNTS, computeFailCounts(finalFails)); }
     catch(e){ console.error('Could not update fail counts cache:', e); }
@@ -5816,7 +5939,7 @@
     let workers, templates, weeklyTemplates, targets, dismissed, existingFails, closures, sideQuests;
     try{
       [workers, templates, weeklyTemplates, targets, dismissed, existingFails, closures, sideQuests] =
-        await Promise.all([getListStrict(K_WORKERS), getListStrict(K_ROLE_TEMPLATES), getListStrict(K_WEEKLY_TEMPLATES), getListStrict(K_TARGETS), getListStrict(K_DISMISSED), getListStrict(K_FAILS), getListStrict(K_HOLIDAY_CLOSURES), getListStrict(K_SIDEQUESTS)]);
+        await Promise.all([getListStrict(K_WORKERS), getListStrict(K_ROLE_TEMPLATES), getListStrict(K_WEEKLY_TEMPLATES), getListStrict(K_TARGETS), getListStrict(K_DISMISSED), getFailsStrict(), getListStrict(K_HOLIDAY_CLOSURES), getListStrict(K_SIDEQUESTS)]);
     }catch(e){
       showFbError('Could not load data from Firebase — daily tasks were not updated this load: ' + e.message);
       return;
@@ -10228,6 +10351,7 @@
         <div id="gen-note" style="display:none;margin:8px 0 0;padding:7px 11px;
           background:#FFF3DD;color:var(--amber-dark);border-radius:8px;
           font-size:12px;font-weight:600;"></div>
+        <div id="admin-storage"></div>
         <div id="admin-yfails"></div>
         <div id="admin-daytop" style="margin:10px 0 0;"></div>
         <div id="admin-xking"></div>
@@ -10249,7 +10373,7 @@
           ${ADMIN_CAN_BOARD ? '<div class="view" id="view-reminders"></div>' : ''}
           ${CURRENT_ADMIN.isOwner ? '<div class="view" id="view-access"></div>' : ''}
         </div>
-        <footer class="note">Exprexa Performance &middot; admin at <span class="mono">#admin</span> &middot; workers open the plain address</footer>
+        <footer class="note">Exprexa Performance &middot; admin at <span class="mono">#admin</span> &middot; workers open the plain address<span id="admin-storage-note"></span></footer>
       </div>
     `;
     wireBuildTag();
@@ -10259,6 +10383,7 @@
     fillHonours('admin-honours', null);
     if(FIRST_VIEW !== 'leaderboard') ['admin-daytop','admin-yfails','admin-xking','admin-honours'].forEach(id => { const x = document.getElementById(id); if(x) x.style.display = 'none'; });
     healTotalsDaily();
+    checkStorageDaily();
     healFailedButApproved();
     healWeeklyTwins();
     publishBuildIfNewer();
@@ -15852,7 +15977,7 @@
           }, s.workerId);
         }
         try{
-          const fails = await getList(K_FAILS);
+          const fails = await getFails();
           const kept = fails.filter(f => f.targetId !== targetId);
           if(kept.length !== fails.length){
             await setFailsAndCounts(kept);
