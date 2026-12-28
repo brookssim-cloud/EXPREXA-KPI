@@ -582,6 +582,10 @@
   .tag-drop div:hover, .tag-drop div.on{ background:#fff3dd; }
   .tag-drop .none{ color:var(--muted); cursor:default; }
   .tag-drop .none:hover{ background:transparent; }
+  /* iPhone gives a date box a width of its own, wider than its column, so it
+     ran off the edge of the card. */
+  input[type="date"], input[type="time"], input[type="datetime-local"]{-webkit-appearance:none;appearance:none;min-width:0;max-width:100%;box-sizing:border-box;}
+  .row2 > *{min-width:0;}
 </style>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
@@ -784,7 +788,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-28c';
+  const APP_BUILD = '2026-12-28e';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -1700,6 +1704,28 @@
         detail: String(detail == null ? '' : detail).slice(0, 300)
       }).catch(e => console.error('Could not write the activity log:', e));
     }catch(e){ console.error('Could not write the activity log:', e); }
+  }
+  // A closure can cover forty people, far past the 300 characters a line
+  // keeps, and a name cut off is a name nobody can search for. So a long one
+  // is written as several lines, never splitting a name.
+  function adminLogPeople(action, lead, names, tail){
+    const end = tail ? ' · ' + tail : '', room = Math.max(80, 280 - lead.length - end.length);
+    const parts = []; let cur = '';
+    (names.length ? names : ['nobody']).forEach(n => {
+      if(cur && (cur + ', ' + n).length > room){ parts.push(cur); cur = n; }
+      else cur = cur ? cur + ', ' + n : n;
+    });
+    parts.push(cur);
+    parts.forEach((p, i) => adminLog(action, lead + ' · ' + p + (parts.length > 1 ? ' (' + (i+1) + '/' + parts.length + ')' : '') + end));
+  }
+  // Who a closure covers, in words: roles first, then people by name.
+  async function closureNames(c){
+    const byId = {}; (await getWorkers()).forEach(w => { byId[w.id] = w.name; });
+    return (c.roles || []).map(r => 'role ' + r).concat((c.workerIds || []).map(id => byId[id] || 'removed worker'));
+  }
+  async function logClosure(action, c, tail){
+    try{ adminLogPeople(action, c.date, await closureNames(c), tail); }
+    catch(e){ console.error('Could not write the activity log:', e); }
   }
   // A page at a time rather than the lot. Reading 150 every time the Access
   // tab opened cost 150 reads against a 50,000-a-day ceiling for a list
@@ -8171,10 +8197,18 @@
       && !seen.has(t.id) && seen.add(t.id));
     const ids = new Set(targets.map(t => t.id));
     const snap = await db.collection(SUBS_COLLECTION).where('workerId', '==', workerId).get();
-    const subs = snap.docs.map(d => d.data()).filter(x => x && !x.voided && (ids.has(x.targetId)
+    const subs = snap.docs.map(d => d.data()).filter(x => x && !x.voided && (ids.has(x.targetId) || (x.isDay && x.dayDate === date)
       || (x.taskKind === 'daily' && x.submittedAt && dailyDayOfSubmission(x.submittedAt) === date)));
     const fails = (await getFails()).filter(f => f.workerId === workerId && f.type === 'daily' && f.taskDate === date);
-    return { targets, subs, fails };
+    // A Do list day is paid once for the whole day, not task by task, so what
+    // has to come back is that one award, whether or not its tasks are still
+    // on file. Read strictly: "no award" must mean there is none.
+    const lm = await getListStrict(K_LEDGER_INDEX);
+    const led = (await Promise.all(lm.map(m => getListStrict(ledgerDocFor(m))).concat(getListStrict(K_LEDGER)))).flat();
+    const dayId = 'dolist_' + workerId + '_' + date;
+    const dayAward = led.find(l => l && l.id === dayId && Number(l.points) > 0) || null;
+    const dayTaken = led.some(l => l && l.id === 'dayclose-' + dayId);
+    return { targets, subs, fails, dayAward, dayTaken };
   }
   async function dayCloseApply(worker, date, g){
     // 1. Points back for every task approved that day, dated like the award.
@@ -8182,6 +8216,11 @@
     const back = g.targets.filter(t => t.status === 'achieved' && Number(t.points) > 0).map(t => ({
       id: 'dayclose-' + t.id, workerId: worker.id, type: 'earned', points: -Number(t.points),
       note: 'Closed day ' + date + ' — ' + t.title, date: todayStr(), at: subAt[t.id] || (date + 'T12:00:00+08:00') }));
+    if(g.dayAward){
+      back.length = 0;               // the tasks were never paid one by one
+      if(!g.dayTaken) back.push({ id: 'dayclose-' + g.dayAward.id, workerId: worker.id, type: 'earned', points: -Number(g.dayAward.points),
+        note: 'Closed day ' + date + ' — Do list day', date: todayStr(), at: g.dayAward.at || (date + 'T12:00:00+08:00') });
+    }
     if(back.length && (await appendLedger(back)) === false) throw new Error('Could not take the points back — nothing was changed.');
     // 2. Submissions stay in the Log as history but stop counting.
     // One still waiting for review is taken out of the Review queue as well:
@@ -8222,12 +8261,14 @@
       if(!chosen || !dt.value) return;
       box.innerHTML = '<div class="empty">Loading…</div>';
       const g = await dayCloseGather(chosen.id, dt.value);
-      if(!g.targets.length && !g.subs.length && !g.fails.length){ box.innerHTML = '<div class="empty">No daily tasks for ' + escapeHtml(chosen.name) + ' on ' + dt.value + '.</div>'; return; }
-      const pts = g.targets.filter(t => t.status === 'achieved').reduce((a, t) => a + (Number(t.points) || 0), 0);
+      if(!g.targets.length && !g.subs.length && !g.fails.length && !g.dayAward){ box.innerHTML = '<div class="empty">No daily tasks for ' + escapeHtml(chosen.name) + ' on ' + dt.value + '.</div>'; return; }
+      const pts = g.dayAward ? (g.dayTaken ? 0 : Number(g.dayAward.points))
+        : g.targets.filter(t => t.status === 'achieved').reduce((a, t) => a + (Number(t.points) || 0), 0);
       const label = { achieved: 'Approved', pending: 'Waiting for review', active: 'Not sent', failed: 'Failed' };
       box.innerHTML = `
         ${g.targets.map(t => `<div style="display:flex;justify-content:space-between;gap:8px;font-size:12.5px;padding:5px 0;border-top:1px solid var(--line);">
           <span>${escapeHtml(t.title)}</span><span style="white-space:nowrap;color:var(--muted);">${(t.status === 'active' && g.subs.some(x => x.targetId === t.id && x.status === 'pending')) ? label.pending + ' (will be taken off Review)' : (label[t.status] || t.status)}${t.status === 'achieved' ? ' · +' + t.points : ''}</span></div>`).join('')}
+        ${g.dayAward ? `<div class="help" style="margin:8px 0 0;">Sent as a Do list: paid ${Number(g.dayAward.points)} pts for the whole day${g.dayTaken ? ', already taken back' : ''}.${g.targets.length ? '' : ' Its tasks are no longer on file.'}</div>` : ''}
         <div style="font-size:12.5px;margin:8px 0;"><b>${g.targets.length}</b> task${g.targets.length === 1 ? '' : 's'} · <b>${pts}</b> pts to take back${g.fails.length ? ' · ' + g.fails.length + ' fail' + (g.fails.length === 1 ? '' : 's') + ' to clear' : ''}</div>
         <button class="btn btn-sm" id="dc-go" style="background:var(--red);color:#fff;width:auto;">Close ${escapeHtml(dt.value)} for ${escapeHtml(chosen.name)}</button>
         <span id="dc-msg" style="font-size:12px;margin-left:8px;"></span>`;
@@ -13810,6 +13851,17 @@
         if(restored > 0) bits.push(`gave back ${restored} daily task${restored===1?'':'s'}`);
         if(clearedActive > 0) bits.push(`removed ${clearedActive} active task${clearedActive===1?'':'s'}`);
         if(cleared > 0) bits.push(`cleared ${cleared} fail${cleared===1?'':'s'}`);
+        {
+          const now = { date, roles: selectedRoles, workerIds: selectedWorkers };
+          if(before){
+            const was = new Set(await closureNames(before)), is = new Set(await closureNames(now));
+            const off = [...was].filter(x => !is.has(x)), on = [...is].filter(x => !was.has(x));
+            if(before.date !== date) logClosure('Moved a closure', now, 'was ' + before.date + (bits.length ? '; ' + bits.join(', ') : ''));
+            else if(!off.length && !on.length) logClosure('Saved a closure with no change', now, bits.join(', '));
+            if(off.length) adminLogPeople('Took people off a closure', before.date, off, before.date === date ? bits.join(', ') : '');
+            if(on.length) adminLogPeople('Added people to a closure', date, on, before.date === date ? bits.join(', ') : '');
+          } else logClosure('Added a closure', now, bits.join(', '));
+        }
         const head = editing ? 'Closure updated' : 'Closure added';
         msg.textContent = bits.length ? `${head} — also ${bits.join(', ')}.` : `${head}.`;
         drawHolidayClosuresList();
@@ -13915,6 +13967,7 @@
         if(ok && gone){
           try{ restored = await restoreDailyAfterClosureRemoved(gone, left); }
           catch(e){ console.error('Could not give the day\'s tasks back:', e); }
+          logClosure('Removed a closure', gone, restored ? 'gave back ' + restored + ' daily tasks' : '');
         }
         drawHolidayClosuresList();
         const msg = document.getElementById('holiday-msg');
@@ -13983,6 +14036,10 @@
         const all = await getDismissed();
         const remaining = all.filter(d => !(d.workerId===entry.workerId && d.templateId===entry.templateId));
         await setList(K_DISMISSED, remaining);
+        try{
+          const back = all.filter(d => !remaining.includes(d)), ws = await getWorkers(), ts = await getRoleTemplates();
+          back.forEach(d => adminLog('Put a dismissed daily task back', ((ws.find(w => w.id === d.workerId) || {}).name || 'removed worker') + ' · ' + ((ts.find(t => t.id === d.templateId) || {}).title || 'deleted task')));
+        }catch(e){}
         await generateDailyTargets(); // pushes the task back to them immediately
         await drawDismissedList(workers);
         // Only worth redrawing if the By worker list is actually open.
@@ -14425,7 +14482,9 @@
           dismissed.push({ workerId: target.workerId, templateId: target.templateId, removedAt: todayStr() });
           await setList(K_DISMISSED, dismissed);
         }
-        await applyTargetDeltas({ removeIds: [btn.dataset.remove] });
+        const gone = await applyTargetDeltas({ removeIds: [btn.dataset.remove] });
+        if(gone && target) adminLog('Removed a task', ((w2 && w2.name) || 'removed worker') + ' · ' + (target.createdAt || '') + ' · ' + target.title
+          + (target.isDaily && target.templateId ? ' · no longer given to them' : ''));
         drawTargetList(document.getElementById('t-filter').value, workers);
       };
     });
@@ -17657,6 +17716,7 @@
       this.disabled = true; this.textContent = 'Adding…';
       try{
         const note = await addOneOffTask({ workerId, title, points, requiresPhoto });
+        try{ const w = (await getWorkers()).find(x => x.id === workerId); adminLog('Gave a one-off task', ((w && w.name) || workerId) + ' · ' + title + ' · ' + points + ' pts'); }catch(e){}
         msg.style.color = 'var(--green)';
         msg.textContent = 'Added — ' + note + '. Ask them to refresh the app.';
         document.getElementById('r-oneoff-title').value = '';
@@ -17720,6 +17780,7 @@
               this.disabled = true; this.textContent = 'Reviving…';
               try{
                 const note = await reviveFail(f);
+                adminLog('Revived a missed task', (nameById[f.workerId] || 'removed worker') + ' · missed ' + (f.revivedForDate || f.taskDate || String(f.failedAt||'').slice(0,10)) + ' · ' + f.title);
                 const row = this.parentElement;
                 row.innerHTML = `<div style="flex:1;font-size:12.5px;color:var(--green);">
                   Revived — ${escapeHtml(note)}. Ask them to refresh the app.</div>`;
