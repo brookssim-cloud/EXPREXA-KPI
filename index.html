@@ -788,7 +788,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-28e';
+  const APP_BUILD = '2026-12-28f';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -13924,6 +13924,7 @@
 
     return { cleared, clearedActive };
   }
+  let _allClosures = false;
   async function drawHolidayClosuresList(){
     const el = document.getElementById('holiday-list');
     if(!el) return;
@@ -13936,7 +13937,7 @@
     const upcoming = closures.filter(c=>c.date >= today).sort((a,b)=> a.date.localeCompare(b.date));
     const past = closures.filter(c=>c.date < today).sort((a,b)=> b.date.localeCompare(a.date));
     const ordered = upcoming.concat(past);
-    const sorted = ordered.slice(0, 10);
+    const sorted = _allClosures ? ordered : ordered.slice(0, 10);
     const hiddenCount = ordered.length - sorted.length;
     el.innerHTML = sorted.map(c=>{
       const isPast = c.date < today;
@@ -13952,7 +13953,8 @@
             <button class="btn btn-ghost btn-sm" data-holiday-remove="${c.id}" style="padding:4px 9px;">Remove</button>
           </div>
         </div>`;
-    }).join('') + (hiddenCount>0 ? `<div class="help" style="margin-top:8px;margin-bottom:0;">${hiddenCount} older closure${hiddenCount===1?'':'s'} hidden.</div>` : '');
+    }).join('') + (hiddenCount>0 ? `<div class="help" style="margin-top:8px;margin-bottom:0;">${hiddenCount} older closure${hiddenCount===1?'':'s'} hidden. <button type="button" class="btn btn-ghost btn-sm" id="holiday-all" style="width:auto;margin-left:6px;">Show all</button></div>` : '');
+    { const a = document.getElementById('holiday-all'); if(a) a.onclick = () => { _allClosures = true; drawHolidayClosuresList(); }; }
     el.querySelectorAll('[data-holiday-edit]').forEach(btn=>{
       btn.onclick = ()=>{ const c = closures.find(x=>x.id===btn.dataset.holidayEdit); if(c && _startClosureEdit) _startClosureEdit(c); };
     });
