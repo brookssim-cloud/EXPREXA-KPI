@@ -784,7 +784,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-28a';
+  const APP_BUILD = '2026-12-28b';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -3301,6 +3301,8 @@
       // deliberately kept out of while it is still on file. The effect is to
       // nudge the score upwards.
       if(t.isAfterHours) e.afterHours = (e.afterHours || 0) + 1;
+      // So daily and weekly can still be shown apart after 30 days.
+      if(t.isWeekly) e.weekly = (e.weekly || 0) + 1;
     });
     archive.archivedCount = (archive.archivedCount || 0) + list.length;
     return archive;
@@ -6750,12 +6752,21 @@
     const expiredFails  = myFails.filter(f => f.failKind !== 'rejected');
     const rejectedFails = myFails.filter(f => f.failKind === 'rejected');
 
+    // A missed weekly task stays on the list, marked failed, beside its fail
+    // record, so it used to be counted twice. The fail record is the one
+    // that counts.
+    const failedIds = new Set(fails.filter(f => f.workerId === workerId).map(f => f.targetId).filter(Boolean));
     // Live targets that ended as a rejected-failure are excluded for the same
     // reason; everything else counts toward what they were assigned.
     const dailyish = mine.filter(t => (t.isDaily || t.isWeekly) && inPeriod(t.createdAt)
-      && !(t.status === 'failed' && t.failKind === 'rejected'));
-    let dailyAssigned = dailyish.length + expiredFails.length;
-    let dailyDone = dailyish.filter(t => t.status === 'achieved').length;
+      && !(t.status === 'failed' && (t.failKind === 'rejected' || failedIds.has(t.id))));
+    // Daily and weekly are counted apart so each can be shown on its own.
+    // Reliability still weighs them together, one task each, as before.
+    let weeklyAssigned = dailyish.filter(t => t.isWeekly).length + expiredFails.filter(f => f.type === 'weekly').length;
+    let weeklyDone = dailyish.filter(t => t.isWeekly && t.status === 'achieved').length;
+    const weeklyFails = expiredFails.filter(f => f.type === 'weekly').length;
+    let dailyAssigned = dailyish.length + expiredFails.length - weeklyAssigned;
+    let dailyDone = dailyish.filter(t => t.status === 'achieved').length - weeklyDone;
     // Completed tasks older than 30 days are archived out of the live list to
     // keep loads fast, but failures aren't — so over a long period the live
     // data alone would show the misses and hide the wins. Add the archived
@@ -6768,10 +6779,14 @@
       // excluded from reliability while they are on file. They have to stay
       // excluded after archiving too.
       archivedDaily = Math.max(0, (a.achieved || 0) - archivedQuests - (a.afterHours || 0));
-      dailyAssigned += archivedDaily;
-      dailyDone += archivedDaily;
+      const archivedWeekly = Math.min(archivedDaily, a.weekly || 0);
+      weeklyAssigned += archivedWeekly;
+      weeklyDone += archivedWeekly;
+      dailyAssigned += archivedDaily - archivedWeekly;
+      dailyDone += archivedDaily - archivedWeekly;
     }
-    let reliability = dailyAssigned ? (dailyDone / dailyAssigned) * 100 : null;
+    const givenAll = dailyAssigned + weeklyAssigned;
+    let reliability = givenAll ? ((dailyDone + weeklyDone) / givenAll) * 100 : null;
 
     // Do list workers are counted the same way as everyone else: each job is
     // one task. A day of five jobs is five tasks, and a missed job costs
@@ -6856,7 +6871,7 @@
       exact,
       parts,
       counts: {
-        dailyAssigned, dailyDone,
+        dailyAssigned, dailyDone, weeklyAssigned, weeklyDone, weeklyFails,
         challengerAccepted: cqAccepted, challengerDone: cqDone,
         submissions: st.subs || 0, rejected, issues: myIssues.length,
         fails: expiredFails.length, rejectedFails: rejectedFails.length,
@@ -16553,7 +16568,10 @@
 
         <div class="rep-sect">Key figures</div>
         <div class="rep-stats">
-          <div class="rep-stat"><div class="n">${c.dailyDone}/${c.dailyAssigned}</div><div class="l">Daily &amp; weekly<br>completed</div></div>
+          ${c.weeklyAssigned === undefined
+            ? `<div class="rep-stat"><div class="n">${c.dailyDone}/${c.dailyAssigned}</div><div class="l">Daily &amp; weekly<br>completed</div></div>`
+            : `<div class="rep-stat"><div class="n">${c.dailyDone}/${c.dailyAssigned}</div><div class="l">Daily<br>completed</div></div>
+          <div class="rep-stat"><div class="n">${c.weeklyAssigned ? c.weeklyDone + '/' + c.weeklyAssigned : '—'}</div><div class="l">Weekly<br>completed</div></div>`}
           <div class="rep-stat"><div class="n">${c.challengerDone}/${c.challengerAccepted}</div><div class="l">Challenger<br>completed</div></div>
           <div class="rep-stat"><div class="n">${c.submissions}</div><div class="l">Submissions<br>made</div></div>
           <div class="rep-stat"><div class="n">${m.pointsEarned}</div><div class="l">Points<br>earned</div></div>
@@ -16884,11 +16902,11 @@
     body.querySelectorAll('[data-se-rep]').forEach(b => b.onclick = () => openReports([b.dataset.seRep]));
     document.getElementById('se-rep-all').onclick = () => openReports(rows.map(r => r.workerId));
     document.getElementById('se-csv').onclick = () => downloadCsv(`season-${id}.csv`,
-      ['Rank','Worker','Role','Head','Score','Reliability','Quality','Challenger','Daily done','Daily given',
+      ['Rank','Worker','Role','Head','Score','Reliability','Quality','Challenger','Daily done','Daily given','Weekly done','Weekly given',
        'Challenger done','Challenger taken','Not submitted','Rejected','Quality issues','Problems solved','Points earned','Highest balance','Points redeemed','RM redeemed'],
       rows.map(r => { const c = r.counts || {}; return [r.rank, r.name, r.role, r.head, scorePct(seasonScoreOf(r)),
         fmtPart(r.parts && r.parts.reliability), fmtPart(r.parts && r.parts.quality), fmtPart(r.parts && r.parts.challenger),
-        c.dailyDone, c.dailyAssigned, c.challengerDone, c.challengerAccepted, c.fails, c.rejected, c.issues || 0,
+        c.dailyDone, c.dailyAssigned, c.weeklyDone === undefined ? '' : c.weeklyDone, c.weeklyAssigned === undefined ? '' : c.weeklyAssigned, c.challengerDone, c.challengerAccepted, c.fails, c.rejected, c.issues || 0,
         c.afterHours || 0, r.pointsEarned, r.peakBalance, r.pointsRedeemed, r.rmRedeemed]; }));
   }
 
@@ -17045,6 +17063,13 @@
     }catch(e){ return null; }
   }
 
+  // One line of a score card: done out of given, then where the rest went.
+  function scoreCountLine(label, done, given, missed){
+    const open = Math.max(0, given - done - missed);
+    return `<div style="margin-bottom:3px;"><b style="display:inline-block;min-width:48px;color:var(--ink);">${label}</b>
+      <b style="color:var(--ink);">${done}/${given}</b> done &middot; <span${missed ? ' style="color:var(--red);"' : ''}>${missed} not submitted</span>${
+      open ? ` &middot; ${open} not approved yet` : ''}</div>`;
+  }
   let scorePeriod = 'season';
   // Remembered on this device, so the view stays as the admin left it.
   function scoreExcludeGet(){
@@ -17140,9 +17165,10 @@
                   ${c.afterHours} problem${c.afterHours===1?'':'s'} solved</span>
               </div>` : ''}
               <div style="font-size:10.5px;color:var(--muted);margin-top:8px;">
-                ${c.dailyDone}/${c.dailyAssigned} daily &middot;
-                ${c.challengerDone}/${c.challengerAccepted} challenger &middot;
-                ${c.rejected} rejected${c.issues ? ` &middot; <span style="color:var(--red);">${c.issues} quality issue${c.issues===1?'':'s'}</span>` : ''} &middot; ${c.fails} not submitted${c.rejectedFails ? ` &middot; ${c.rejectedFails} rejected &amp; unfixed` : ''}
+                ${scoreCountLine('Daily', c.dailyDone, c.dailyAssigned, c.fails - (c.weeklyFails || 0))}
+                ${c.weeklyAssigned ? scoreCountLine('Weekly', c.weeklyDone, c.weeklyAssigned, c.weeklyFails) : ''}
+                <div>${c.challengerDone}/${c.challengerAccepted} challenger &middot;
+                ${c.rejected} rejected${c.issues ? ` &middot; <span style="color:var(--red);">${c.issues} quality issue${c.issues===1?'':'s'}</span>` : ''}${c.rejectedFails ? ` &middot; ${c.rejectedFails} rejected &amp; unfixed` : ''}</div>
               </div>
             </div>`;
           }).join('')}
