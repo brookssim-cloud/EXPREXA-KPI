@@ -788,7 +788,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-28g';
+  const APP_BUILD = '2026-12-28h';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -3330,6 +3330,12 @@
       if(t.isAfterHours) e.afterHours = (e.afterHours || 0) + 1;
       // So daily and weekly can still be shown apart after 30 days.
       if(t.isWeekly) e.weekly = (e.weekly || 0) + 1;
+      // The streak counts days, and a day is lost with its tasks. Without
+      // this list no streak could ever grow past the 30 days kept on file.
+      if(t.isDaily){
+        const ds = e.days || (e.days = []);
+        [t.createdAt, t.forDate].forEach(d => { if(d && ds.indexOf(d) < 0) ds.push(d); });
+      }
     });
     archive.archivedCount = (archive.archivedCount || 0) + list.length;
     return archive;
@@ -4726,7 +4732,7 @@
       const today = workDayOf(new Date());
       const d = await db.collection('appdata').doc(K_STREAK).get();
       const v = d.exists ? d.data().value : null;
-      if(v && v.v === 5 && v.date === today && v.sig === sig) return v;
+      if(v && v.v === 6 && v.date === today && v.sig === sig) return v;
       let since = addDaysMY(today, -90);
       try{
         const sd = await db.collection('appdata').doc(K_SEASON_CURRENT).get();
@@ -4739,6 +4745,8 @@
       const workers = await getWorkers();
       const active = new Map(workers.filter(w => !w.disabled).map(w => [w.id, w]));
       const worked = {}, failed = {};
+      const arch = (await getTargetArchive()).byWorker || {};
+      Object.keys(arch).forEach(w => (arch[w].days || []).forEach(d => { if(d >= since) (worked[w] || (worked[w] = new Set())).add(d); }));
       parts.forEach(list => list.forEach(t => {
         if(!t || !t.isDaily || t.status !== 'achieved' || !t.createdAt || t.createdAt < since) return;
         const ws = worked[t.workerId] || (worked[t.workerId] = new Set());
@@ -4766,7 +4774,7 @@
       const best = rows.reduce((m, r) => Math.max(m, r.days), 0);
       const top = best < STREAK_MIN ? [] : rows.filter(r => r.days === best).sort((a, b) => a.name.localeCompare(b.name));
       const all = {}; rows.forEach(r => { all[r.workerId] = r.days; });
-      const out = { v: 5, date: today, sig, since, top, all, builtAt: new Date().toISOString() };
+      const out = { v: 6, date: today, sig, since, top, all, builtAt: new Date().toISOString() };
       try{ await saveDoc(K_STREAK, out); }catch(e){}
       return out;
     }catch(e){ console.error('Perfect streak:', e); return null; }
@@ -5217,7 +5225,7 @@
     if(el) el.innerHTML = dayTopHtml(dt, meId, group || 'workers');
   }
 
-  async function reviveFail(fail, questHours){
+  async function reviveFail(fail, questHours, countDay){
     const { dateStr: today, minutesOfDay } = nowMYParts();
     const type = fail.type || (fail.sideQuestId ? 'sidequest' : (fail.weekOf ? 'weekly' : 'daily'));
     const targets = await getTargets();
@@ -5260,7 +5268,10 @@
       || (type === 'weekly' ? fail.weekOf : null)
       || (fail.failedAt ? todayStrFromDate(new Date(fail.failedAt)) : null);
     const detach = (type === 'daily' || type === 'weekly')
-      ? { templateId: null, isRevived: true, revivedForDate: missedDay || null }
+      ? { templateId: null, isRevived: true, revivedForDate: missedDay || null,
+          // Failed through no fault of theirs: once approved, the day itself
+          // counts in the streak, not just the day it was made up.
+          ...(countDay && type === 'daily' && missedDay ? { forDate: missedDay } : {}) }
       : { isRevived: true, revivedForDate: missedDay || null };
 
     // applyTargetDeltas reports failure by returning false rather than
@@ -13606,8 +13617,16 @@
       <div class="card">
         <div class="eyebrow" style="margin-bottom:6px;">Task failed by mistake?</div>
         <div class="help">If a submission never went through and the deadline passed before anyone noticed, bring the task back. The fail record is cleared and the task reopens with a fresh deadline — a daily until 5am tomorrow morning, a weekly by Sunday, a challenger task for another 24 hours. Points are not touched.</div>
+        <label style="display:flex;align-items:flex-start;gap:8px;font-size:13px;margin-bottom:12px;cursor:pointer;">
+          <input type="checkbox" id="r-revive-mistake" style="width:16px;height:16px;accent-color:var(--ink);margin:2px 0 0;">
+          <span>Failed by mistake, not missed: count the original day in their streak once the make-up is approved</span>
+        </label>
         <button class="btn btn-ghost btn-block" id="r-revive-load">Show failed tasks</button>
         <div id="r-revive-box" style="margin-top:10px;"></div>
+        <div style="border-top:1px solid var(--line);margin:16px 0 12px;"></div>
+        <div class="help">Already revived and approved, but the day is missing from their streak? Add it here if they were failed by mistake.</div>
+        <button class="btn btn-ghost btn-block" id="r-sday-load">Show revived days</button>
+        <div id="r-sday-box" style="margin-top:10px;"></div>
       </div>
       <div class="card">
         <div class="eyebrow" style="margin-bottom:6px;">Give someone a one-off task</div>
@@ -17767,6 +17786,49 @@
       this.disabled = false; this.textContent = 'Add one-off task';
     };
 
+    // Days revived and approved that the streak does not count yet.
+    document.getElementById('r-sday-load').onclick = async function(){
+      const box = document.getElementById('r-sday-box');
+      this.disabled = true; box.innerHTML = '<div class="help">Loading…</div>';
+      try{
+        const [ts, ws, cl] = await Promise.all([getTargets(), getWorkers(), getHolidayClosures()]);
+        const byId = {}; ws.forEach(w => { byId[w.id] = w; });
+        const has = new Set(ts.filter(t => t.isDaily && t.status === 'achieved').flatMap(t => [t.workerId + '|' + t.createdAt, t.forDate ? t.workerId + '|' + t.forDate : '']));
+        const groups = {};
+        ts.filter(t => t.isDaily && t.status === 'achieved' && cameFromFail(t) && !t.forDate && byId[t.workerId]).forEach(t => {
+          const k = t.workerId + '|' + (t.revivedForDate || '') + '|' + t.createdAt;
+          (groups[k] = groups[k] || { w: byId[t.workerId], day: t.revivedForDate || '', on: t.createdAt, ids: [] }).ids.push(t.id); });
+        const isClosed = (w, d) => cl.some(c => c.date === d && ((c.workerIds || []).includes(w.id) || (c.roles || []).includes(w.role)));
+        const list = Object.values(groups).map(g => {
+          // Revived before the missed day was kept: the nearest earlier day
+          // with nothing done and no closure is offered, and can be changed.
+          if(!g.day) for(let d = addDaysMY(g.on, -1), n = 0; n < 7; n++, d = addDaysMY(d, -1)) if(!has.has(g.w.id + '|' + d) && !isClosed(g.w, d)){ g.day = d; g.guess = true; break; }
+          return g;
+        }).filter(g => g.day && !has.has(g.w.id + '|' + g.day)).sort((a,b) => b.day.localeCompare(a.day) || a.w.name.localeCompare(b.w.name));
+        box.innerHTML = list.length ? list.map((g, i) => `<div style="padding:10px 0;border-top:1px solid var(--line);font-size:12.5px;">
+            <b>${escapeHtml(g.w.name)}</b><div style="color:var(--muted);margin:2px 0 7px;">${g.ids.length} make-up task${g.ids.length === 1 ? '' : 's'} approved, done on ${g.on}</div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;"><span>Day missed</span>
+              <input type="date" data-sday="${i}" value="${g.day}" max="${addDaysMY(g.on, -1)}" style="padding:5px 8px;border:1.5px solid var(--line);border-radius:8px;font-family:inherit;font-size:12.5px;">
+              <button class="btn btn-ghost btn-sm" data-sday-go="${i}" style="width:auto;">Count this day</button></div></div>`).join('')
+          : '<div class="help" style="margin-bottom:0;">None. Every revived day either counts already or had other approved tasks.</div>';
+        box.querySelectorAll('[data-sday-go]').forEach(b => b.onclick = async function(){
+          const g = list[+b.dataset.sdayGo], d = box.querySelector(`[data-sday="${b.dataset.sdayGo}"]`).value;
+          if(!d || d >= g.on){ alert('Choose the day that was missed.'); return; }
+          if(!confirm(`Count ${d} in ${g.w.name}'s streak? Use this only if they were failed by mistake.`)) return;
+          b.disabled = true; b.textContent = 'Saving…';
+          const ch = {}; g.ids.forEach(id => { ch[id] = { forDate: d, revivedForDate: d }; });
+          let ok = await applyTargetDeltas({ fieldChanges: ch });
+          // Older tasks sit in a month document; make sure it really landed.
+          if(ok){ cacheDrop(); ok = (await getTargets()).filter(t => g.ids.includes(t.id)).every(t => t.forDate === d); }
+          if(!ok){ b.disabled = false; b.textContent = 'Count this day'; alert('Could not save. Try again.'); return; }
+          try{ await saveDoc(K_STREAK, { v: 0 }); }catch(e){}
+          adminLog('Counted a revived day in the streak', g.w.name + ' · ' + d + ' · failed by mistake');
+          b.parentElement.innerHTML = '<span style="color:var(--green);">Done. ' + d + ' now counts in the streak.</span>';
+        });
+      }catch(e){ box.innerHTML = `<div class="help" style="color:var(--red);">Could not load: ${escapeHtml(e.message)}</div>`; }
+      this.disabled = false;
+    };
+
     document.getElementById('r-revive-load').onclick = async function(){
       this.disabled = true; this.textContent = 'Loading…';
       const box = document.getElementById('r-revive-box');
@@ -17818,8 +17880,9 @@
               if(!confirm(`Revive "${f.title}" for ${nameById[f.workerId] || 'this worker'} and clear the fail?`)) return;
               this.disabled = true; this.textContent = 'Reviving…';
               try{
-                const note = await reviveFail(f);
-                adminLog('Revived a missed task', (nameById[f.workerId] || 'removed worker') + ' · missed ' + (f.revivedForDate || f.taskDate || String(f.failedAt||'').slice(0,10)) + ' · ' + f.title);
+                const byMistake = document.getElementById('r-revive-mistake').checked;
+                const note = await reviveFail(f, null, byMistake);
+                adminLog('Revived a missed task', (nameById[f.workerId] || 'removed worker') + ' · missed ' + (f.revivedForDate || f.taskDate || String(f.failedAt||'').slice(0,10)) + ' · ' + f.title + (byMistake ? ' · failed by mistake, day counts' : ''));
                 const row = this.parentElement;
                 row.innerHTML = `<div style="flex:1;font-size:12.5px;color:var(--green);">
                   Revived — ${escapeHtml(note)}. Ask them to refresh the app.</div>`;
