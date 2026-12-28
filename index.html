@@ -784,7 +784,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-28b';
+  const APP_BUILD = '2026-12-28c';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -6765,6 +6765,7 @@
     let weeklyAssigned = dailyish.filter(t => t.isWeekly).length + expiredFails.filter(f => f.type === 'weekly').length;
     let weeklyDone = dailyish.filter(t => t.isWeekly && t.status === 'achieved').length;
     const weeklyFails = expiredFails.filter(f => f.type === 'weekly').length;
+    const weeklyRejected = rejectedFails.filter(f => f.type === 'weekly').length;
     let dailyAssigned = dailyish.length + expiredFails.length - weeklyAssigned;
     let dailyDone = dailyish.filter(t => t.status === 'achieved').length - weeklyDone;
     // Completed tasks older than 30 days are archived out of the live list to
@@ -6872,6 +6873,12 @@
       parts,
       counts: {
         dailyAssigned, dailyDone, weeklyAssigned, weeklyDone, weeklyFails,
+        // Everything handed out, for showing. Work sent in wrong and never
+        // fixed is judged under Quality, so Reliability leaves it out of
+        // "assigned", but a card that left it out did not add up.
+        weeklyRejected,
+        dailyGiven: dailyAssigned + rejectedFails.length - weeklyRejected,
+        weeklyGiven: weeklyAssigned + weeklyRejected,
         challengerAccepted: cqAccepted, challengerDone: cqDone,
         submissions: st.subs || 0, rejected, issues: myIssues.length,
         fails: expiredFails.length, rejectedFails: rejectedFails.length,
@@ -16570,8 +16577,8 @@
         <div class="rep-stats">
           ${c.weeklyAssigned === undefined
             ? `<div class="rep-stat"><div class="n">${c.dailyDone}/${c.dailyAssigned}</div><div class="l">Daily &amp; weekly<br>completed</div></div>`
-            : `<div class="rep-stat"><div class="n">${c.dailyDone}/${c.dailyAssigned}</div><div class="l">Daily<br>completed</div></div>
-          <div class="rep-stat"><div class="n">${c.weeklyAssigned ? c.weeklyDone + '/' + c.weeklyAssigned : '—'}</div><div class="l">Weekly<br>completed</div></div>`}
+            : `<div class="rep-stat"><div class="n">${c.dailyDone}/${c.dailyGiven === undefined ? c.dailyAssigned : c.dailyGiven}</div><div class="l">Daily<br>completed</div></div>
+          <div class="rep-stat"><div class="n">${c.weeklyGiven || c.weeklyAssigned ? c.weeklyDone + '/' + (c.weeklyGiven === undefined ? c.weeklyAssigned : c.weeklyGiven) : '—'}</div><div class="l">Weekly<br>completed</div></div>`}
           <div class="rep-stat"><div class="n">${c.challengerDone}/${c.challengerAccepted}</div><div class="l">Challenger<br>completed</div></div>
           <div class="rep-stat"><div class="n">${c.submissions}</div><div class="l">Submissions<br>made</div></div>
           <div class="rep-stat"><div class="n">${m.pointsEarned}</div><div class="l">Points<br>earned</div></div>
@@ -16903,10 +16910,10 @@
     document.getElementById('se-rep-all').onclick = () => openReports(rows.map(r => r.workerId));
     document.getElementById('se-csv').onclick = () => downloadCsv(`season-${id}.csv`,
       ['Rank','Worker','Role','Head','Score','Reliability','Quality','Challenger','Daily done','Daily given','Weekly done','Weekly given',
-       'Challenger done','Challenger taken','Not submitted','Rejected','Quality issues','Problems solved','Points earned','Highest balance','Points redeemed','RM redeemed'],
+       'Challenger done','Challenger taken','Not submitted','Rejected & unfixed','Rejected','Quality issues','Problems solved','Points earned','Highest balance','Points redeemed','RM redeemed'],
       rows.map(r => { const c = r.counts || {}; return [r.rank, r.name, r.role, r.head, scorePct(seasonScoreOf(r)),
         fmtPart(r.parts && r.parts.reliability), fmtPart(r.parts && r.parts.quality), fmtPart(r.parts && r.parts.challenger),
-        c.dailyDone, c.dailyAssigned, c.weeklyDone === undefined ? '' : c.weeklyDone, c.weeklyAssigned === undefined ? '' : c.weeklyAssigned, c.challengerDone, c.challengerAccepted, c.fails, c.rejected, c.issues || 0,
+        c.dailyDone, c.dailyGiven === undefined ? c.dailyAssigned : c.dailyGiven, c.weeklyDone === undefined ? '' : c.weeklyDone, c.weeklyGiven === undefined ? '' : c.weeklyGiven, c.challengerDone, c.challengerAccepted, c.fails, c.rejectedFails || 0, c.rejected, c.issues || 0,
         c.afterHours || 0, r.pointsEarned, r.peakBalance, r.pointsRedeemed, r.rmRedeemed]; }));
   }
 
@@ -17064,10 +17071,11 @@
   }
 
   // One line of a score card: done out of given, then where the rest went.
-  function scoreCountLine(label, done, given, missed){
-    const open = Math.max(0, given - done - missed);
+  function scoreCountLine(label, done, given, missed, rejected){
+    const open = Math.max(0, given - done - missed - rejected);
     return `<div style="margin-bottom:3px;"><b style="display:inline-block;min-width:48px;color:var(--ink);">${label}</b>
       <b style="color:var(--ink);">${done}/${given}</b> done &middot; <span${missed ? ' style="color:var(--red);"' : ''}>${missed} not submitted</span>${
+      rejected ? ` &middot; <span style="color:var(--amber-dark);">${rejected} rejected &amp; unfixed</span>` : ''}${
       open ? ` &middot; ${open} not approved yet` : ''}</div>`;
   }
   let scorePeriod = 'season';
@@ -17165,10 +17173,11 @@
                   ${c.afterHours} problem${c.afterHours===1?'':'s'} solved</span>
               </div>` : ''}
               <div style="font-size:10.5px;color:var(--muted);margin-top:8px;">
-                ${scoreCountLine('Daily', c.dailyDone, c.dailyAssigned, c.fails - (c.weeklyFails || 0))}
-                ${c.weeklyAssigned ? scoreCountLine('Weekly', c.weeklyDone, c.weeklyAssigned, c.weeklyFails) : ''}
+                ${scoreCountLine('Daily', c.dailyDone, c.dailyGiven, c.fails - c.weeklyFails, c.rejectedFails - c.weeklyRejected)}
+                ${c.weeklyGiven ? scoreCountLine('Weekly', c.weeklyDone, c.weeklyGiven, c.weeklyFails, c.weeklyRejected) : ''}
                 <div>${c.challengerDone}/${c.challengerAccepted} challenger &middot;
-                ${c.rejected} rejected${c.issues ? ` &middot; <span style="color:var(--red);">${c.issues} quality issue${c.issues===1?'':'s'}</span>` : ''}${c.rejectedFails ? ` &middot; ${c.rejectedFails} rejected &amp; unfixed` : ''}</div>
+                ${c.rejected} rejected${c.issues ? ` &middot; <span style="color:var(--red);">${c.issues} quality issue${c.issues===1?'':'s'}</span>` : ''}</div>
+                ${c.rejectedFails ? '<div style="margin-top:3px;font-size:10px;">Rejected &amp; unfixed counts under Quality, not Reliability.</div>' : ''}
               </div>
             </div>`;
           }).join('')}
