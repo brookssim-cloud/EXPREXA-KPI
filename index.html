@@ -788,7 +788,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-28h';
+  const APP_BUILD = '2026-12-28i';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -17191,6 +17191,35 @@
       rejected ? ` &middot; <span style="color:var(--amber-dark);">${rejected} rejected &amp; unfixed</span>` : ''}${
       open ? ` &middot; ${open} not approved yet` : ''}</div>`;
   }
+  // The bonus benchmark, decided on the year final score. A band starts at
+  // its own figure: 94.9 is still in the 90 band, the same as it reads.
+  const BONUS_BANDS = [
+    { min: 95, range: '95% and above',  short: '2.0 months', result: '2.0 months bonus', color: '#0F6B47', bg: '#DDF3E8' },
+    { min: 90, range: '90% to below 95%', short: '1.5 months', result: '1.5 months bonus', color: '#0F6B47', bg: '#E9F7F1' },
+    { min: 85, range: '85% to below 90%', short: '1.0 month',  result: '1.0 month bonus',  color: '#1D4F80', bg: '#E3EEF9' },
+    { min: 80, range: '80% to below 85%', short: '0.5 month',  result: '0.5 month bonus',  color: '#1D4F80', bg: '#EEF4FA' },
+    { min: 70, range: '70% to below 80%', short: 'Warning', result: 'No bonus, written warning', color: '#8A5A0B', bg: '#FFF3DD' },
+    { min: -1, range: 'Below 70%',      short: 'Review',  result: 'No bonus, position review', color: '#B3261E', bg: '#FDECEC' } ];
+  const bonusBandAt = v => BONUS_BANDS.findIndex(b => v >= b.min);
+  // Where a score sits, and how far it is from the band above.
+  function bonusChip(v){
+    const i = bonusBandAt(v), b = BONUS_BANDS[i], up = BONUS_BANDS[i - 1];
+    const gap = up ? (up.min - Math.floor(v * 10) / 10).toFixed(1) : '';
+    return `<div class="sc-bonus" style="display:flex;justify-content:space-between;align-items:center;gap:4px 10px;flex-wrap:wrap;margin-top:9px;padding:6px 10px;border-radius:8px;background:${b.bg};font-size:11.5px;">
+      <b style="color:${b.color};">${b.result}</b>
+      <span style="color:var(--ink);">${up ? `${gap}% more for ${up.min === 70 ? 'no position review' : up.min === 80 ? up.short + ' bonus' : up.short}` : 'Top band'}</span></div>`;
+  }
+  function bonusTable(scores){
+    const n = BONUS_BANDS.map(() => 0); scores.forEach(v => { n[bonusBandAt(v)]++; });
+    return `<div class="card" id="sc-bench" style="padding:12px 14px;margin-bottom:12px;">
+      <div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:14.5px;">Bonus benchmark</div>
+      <div style="font-size:11.5px;color:var(--muted);margin:2px 0 8px;">The bonus is decided by the year final score, the average of the 4 seasons. The people shown are where they stand on this season's score so far.</div>
+      ${BONUS_BANDS.map((b, i) => `<div style="display:flex;align-items:center;gap:10px;padding:6px 10px;border-radius:7px;margin-bottom:3px;background:${b.bg};font-size:12.5px;">
+        <span style="flex:0 0 118px;font-weight:600;">${b.range}</span>
+        <span style="flex:1;color:${b.color};font-weight:700;">${b.result}</span>
+        <span style="white-space:nowrap;${n[i] ? '' : 'color:var(--muted);'}">${n[i]} ${n[i] === 1 ? 'person' : 'people'}</span></div>`).join('')}
+    </div>`;
+  }
   let scorePeriod = 'season';
   // Remembered on this device, so the view stays as the admin left it.
   function scoreExcludeGet(){
@@ -17246,13 +17275,15 @@
           ? 'Showing the score on finished work only. Workers still see their full score — this view is for checking.'
           : 'Tick to see the score on finished work only, without tasks that are not due yet.'}</div>
       </div>
+      ${bonusTable(rows.map(x => x.r.exact != null ? x.r.exact : x.r.score))}
       ${rows.length ? `<input id="sc-search" type="search" placeholder="Search by name" value="${escapeHtml(_scoreSearch)}" autocomplete="off"
           style="width:100%;box-sizing:border-box;padding:10px 12px;border:1px solid var(--line);border-radius:10px;font-size:14px;margin-bottom:10px;background:#fff;">
         <div id="sc-none" class="card" style="display:none;"><div class="empty">No one by that name.</div></div>` : ''}
       ${rows.length === 0
         ? `<div class="card"><div class="empty">No activity in this period yet.</div></div>`
         : rows.map((x,i)=>{
-            const b = scoreBand(x.r.score);
+            const v = x.r.exact != null ? x.r.exact : x.r.score;
+            const b = BONUS_BANDS[bonusBandAt(v)];
             const c = x.r.counts;
             const bar = (label, val) => val === null ? '' : `
               <div style="display:flex;align-items:center;gap:8px;margin-top:3px;">
@@ -17271,7 +17302,6 @@
                 </div>
                 <div style="text-align:right;">
                   <div style="font-family:'Space Grotesk',sans-serif;font-weight:700;font-size:22px;color:${b.color};">${scorePct(x.r.exact != null ? x.r.exact : x.r.score)}</div>
-                  <div style="font-size:10px;color:${b.color};font-weight:600;">${b.label}</div>
                   <button class="btn btn-ghost btn-sm" data-report="${x.w.id}" style="padding:2px 8px;font-size:10px;margin-top:4px;">Report</button>
                 </div>
               </div>
@@ -17279,6 +17309,7 @@
                 ${bar('Reliability', x.r.parts.reliability)}
                 ${bar('Quality', x.r.parts.quality)}
               </div>
+              ${bonusChip(v)}
               ${c.afterHours ? `<div style="display:flex;align-items:center;gap:6px;margin-top:9px;
                   padding:5px 9px;background:#FFF3DD;border-radius:7px;width:fit-content;">
                 <span style="font-size:11px;">🌙</span>
