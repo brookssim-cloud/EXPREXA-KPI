@@ -784,7 +784,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-27b';
+  const APP_BUILD = '2026-12-28a';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -14409,6 +14409,36 @@
     });
   }
 
+  // One task, one award. The id comes from the task, and appendLedger skips
+  // an id it already has, so two taps or two devices cannot pay it twice.
+  function awardEntry(t, date, at){
+    return Object.assign({ id: 'aw-' + t.id, workerId: t.workerId, type:'earned', points: t.points, note: t.title, date, at },
+      t.sideQuestId ? { kind: 'challenger', targetId: t.id, sideQuestId: t.sideQuestId }
+        : t.isAfterHours ? { kind: 'problem', targetId: t.id, problemDate: String(t.ahAt || '').slice(0, 10) } : {});
+  }
+  // Has a finished task been paid? Awards from before the id above carry the
+  // moment the work was sent, so they are found through its submissions.
+  // Throws if anything cannot be read: "not found" must mean not there.
+  async function taskAwarded(t){
+    if(!(Number(t.points) > 0)) return true;
+    const months = await getListStrict(K_LEDGER_INDEX);
+    const ledger = (await Promise.all(months.map(m => getListStrict(ledgerDocFor(m))).concat(getListStrict(K_LEDGER)))).flat()
+      .filter(l => l && l.workerId === t.workerId && l.type === 'earned');
+    if(ledger.some(l => l.id === 'aw-' + t.id || l.targetId === t.id)) return true;
+    if(t.isDaily && ledger.some(l => l.id === 'dolist_' + t.workerId + '_' + t.createdAt)) return true;
+    const snap = await db.collection(SUBS_COLLECTION).where('targetId', '==', t.id).get();
+    const sent = new Set(snap.docs.map(d => d.data().submittedAt).filter(Boolean));
+    const same = ledger.filter(l => String(l.note || '') === String(t.title || '') && Number(l.points) > 0);
+    if(same.some(l => sent.has(l.at))) return true;
+    // An award for this title on the same day that belongs to no other
+    // submission (given by hand, or by the reconcile tool) counts as this one.
+    for(const l of same.filter(l => l.date === t.achievedAt)){
+      const other = l.at ? await db.collection(SUBS_COLLECTION).where('submittedAt', '==', l.at).get() : null;
+      if(!other || !other.docs.some(d => d.data().workerId === t.workerId)) return true;
+    }
+    return false;
+  }
+
   // Returns true only when the approval fully landed — the caller uses this
   // to decide whether to clear the card, so a failed approval stays visible
   // instead of looking like it worked.
@@ -14421,7 +14451,28 @@
     // If this target was already approved (e.g. a duplicate submission slipped
     // through from a stale page), just close out this submission — awarding
     // the points a second time would silently inflate their balance.
+    //
+    // Unless the points never arrived. Approving marks the task first and
+    // pays second; a phone locked or a signal lost between the two left the
+    // task done and unpaid, and this branch then closed the submission as a
+    // duplicate for good. (Dec 2026: five tasks, 39 points.) So look for the
+    // award first and pay it if it is not there.
     if(t.status === 'achieved'){
+      let paid;
+      try{ paid = await taskAwarded(t); }
+      catch(e){
+        showFbError('Could not check whether this task was paid, so nothing was changed. Try again.');
+        return false;
+      }
+      if(!paid){
+        const subDoc = submissionId ? await db.collection(SUBS_COLLECTION).doc(submissionId).get().catch(() => null) : null;
+        const at = (subDoc && subDoc.exists && subDoc.data().submittedAt) || new Date().toISOString();
+        if(!(await appendLedger([awardEntry(t, t.achievedAt || todayStr(), at)]))) return false;
+        if(submissionId){
+          await updateSub(submissionId, Object.assign({ status:'approved', reviewedAt: new Date().toISOString(), reviewRemark: remark || null }, await replyAsk(t, remark)), t.workerId);
+        }
+        return true;
+      }
       if(submissionId){
         await updateSub(submissionId, Object.assign({ status:'approved', reviewedAt: new Date().toISOString(), duplicateOf: t.id, reviewRemark: remark || null }, await replyAsk(t, remark)), t.workerId);
       }
@@ -14470,9 +14521,7 @@
     // Tagged so the season report can list challenger tasks from the
     // ledger, which keeps every award all season, long after the task's own
     // record has been rolled up.
-    const awarded = await appendLedger([Object.assign({id: uid(), workerId: t.workerId, type:'earned', points: t.points, note: t.title, date: todayStr(), at: earnedAt },
-      t.sideQuestId ? { kind: 'challenger', targetId: t.id, sideQuestId: t.sideQuestId }
-        : t.isAfterHours ? { kind: 'problem', targetId: t.id, problemDate: String(t.ahAt || '').slice(0, 10) } : {})]);
+    const awarded = await appendLedger([awardEntry(t, todayStr(), earnedAt)]);
     if(!awarded){
       await applyTargetDeltas({ statusChanges: { [targetId]: { status:'active', achievedAt: null } } });
       showFbError('Points could not be saved, so this approval was undone. Try approving again.');
@@ -14518,7 +14567,13 @@
       }
     }
 
-    if(!alreadyPaid){
+    // Every job done but nothing paid: the first approval was cut off.
+    let cutOff = false;
+    if(alreadyPaid){
+      try{ cutOff = !(await Promise.all(mine.map(taskAwarded))).some(Boolean); }
+      catch(e){ showFbError('Could not check whether this day was paid, so nothing was changed. Try again.'); return false; }
+    }
+    if(!alreadyPaid || cutOff){
       const pts = await getDoListPoints();
       // Stamped with when the worker sent the day up, not when it was
       // looked at: ties on the leaderboard should turn on their effort.
