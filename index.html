@@ -788,7 +788,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-28f';
+  const APP_BUILD = '2026-12-28g';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -1372,6 +1372,7 @@
       { weekday:'short', day:'numeric', month:'short', timeZone:'Asia/Kuala_Lumpur' }); };
     const missed = t.revivedForDate ? day(t.revivedForDate + 'T00:00:00+08:00') : '';
     if(missed) return 'Make-up task · failed ' + (t.isWeekly ? 'week of ' : '') + missed;
+    if(t.forDate) return 'Make-up task · for ' + day(t.forDate + 'T00:00:00+08:00');
     const added = t.revivedAt ? day(t.revivedAt) : '';
     return 'Make-up task' + (added ? (cameFromFail(t) ? ' · revived ' : ' · added ') + added : '');
   }
@@ -4720,11 +4721,12 @@
       // Any new fail, or any daily task approved since, means work it out
       // again, so an approval shows on the flame straight away.
       const approved = live.filter(t => t && t.isDaily && t.status === 'achieved').map(t => t.id).sort();
-      const sig = fails.length + ':' + (fails.length ? fails[fails.length - 1].id : '') + ':' + approved.length + ':' + (approved.length ? approved[approved.length - 1] : '');
+      const sig = fails.length + ':' + (fails.length ? fails[fails.length - 1].id : '') + ':' + approved.length + ':' + (approved.length ? approved[approved.length - 1] : '')
+        + ':' + live.filter(t => t && t.forDate && t.status === 'achieved').map(t => t.forDate).sort().join(',');
       const today = workDayOf(new Date());
       const d = await db.collection('appdata').doc(K_STREAK).get();
       const v = d.exists ? d.data().value : null;
-      if(v && v.v === 4 && v.date === today && v.sig === sig) return v;
+      if(v && v.v === 5 && v.date === today && v.sig === sig) return v;
       let since = addDaysMY(today, -90);
       try{
         const sd = await db.collection('appdata').doc(K_SEASON_CURRENT).get();
@@ -4739,7 +4741,11 @@
       const worked = {}, failed = {};
       parts.forEach(list => list.forEach(t => {
         if(!t || !t.isDaily || t.status !== 'achieved' || !t.createdAt || t.createdAt < since) return;
-        (worked[t.workerId] || (worked[t.workerId] = new Set())).add(t.createdAt);
+        const ws = worked[t.workerId] || (worked[t.workerId] = new Set());
+        ws.add(t.createdAt);
+        // Given later for a day they worked but got no list (closed by
+        // mistake): that day counts as well.
+        if(t.forDate && t.forDate >= since) ws.add(t.forDate);
       }));
       fails.forEach(f => {
         if(f.type !== 'daily' || !f.taskDate) return;
@@ -4760,7 +4766,7 @@
       const best = rows.reduce((m, r) => Math.max(m, r.days), 0);
       const top = best < STREAK_MIN ? [] : rows.filter(r => r.days === best).sort((a, b) => a.name.localeCompare(b.name));
       const all = {}; rows.forEach(r => { all[r.workerId] = r.days; });
-      const out = { v: 4, date: today, sig, since, top, all, builtAt: new Date().toISOString() };
+      const out = { v: 5, date: today, sig, since, top, all, builtAt: new Date().toISOString() };
       try{ await saveDoc(K_STREAK, out); }catch(e){}
       return out;
     }catch(e){ console.error('Perfect streak:', e); return null; }
@@ -5303,14 +5309,14 @@
   // something that went wrong, or a one-off piece of work. Detached from any
   // template for the same reason a revived task is (see reviveFail), so it
   // never collides with a generated daily and get collapsed away.
-  async function addOneOffTask({ workerId, title, points, requiresPhoto }){
+  async function addOneOffTask({ workerId, title, points, requiresPhoto, forDate }){
     const { dateStr: today, minutesOfDay } = nowMYParts();
     const dayFor = minutesOfDay >= DAILY_HANDOUT_END ? addDaysMY(today, 1) : today;
     const nt = {
       id: uid(), workerId, title, points,
       period: 'Daily', isDaily: true, templateId: null, isRevived: true,
       status: 'active', createdAt: dayFor, requiresPhoto: requiresPhoto !== false,
-      revivedAt: new Date().toISOString()
+      revivedAt: new Date().toISOString(), ...(forDate ? { forDate } : {})
     };
     const adhocSkipped = [];
     const ok = await applyTargetDeltas({ add: [nt], skipped: adhocSkipped });
@@ -13618,6 +13624,8 @@
           <input type="checkbox" id="r-oneoff-photo" checked style="width:16px;height:16px;accent-color:var(--ink);margin:0;">
           Requires a proof photo on submission
         </label>
+        <div class="field"><label>For an earlier day (optional)</label><input type="date" id="r-oneoff-for">
+          <div class="help" style="margin:5px 0 0;">Only for a day they worked but got no tasks, such as a closure set by mistake. Once approved, that day counts in their streak.</div></div>
         <button class="btn btn-amber btn-block" id="r-oneoff-add">Add one-off task</button>
         <div id="r-oneoff-msg" style="margin-top:8px;font-size:12.5px;"></div>
       </div>
@@ -14400,9 +14408,13 @@
     const workerMap = {}; workers.forEach(w=>workerMap[w.id]=w);
     // Achieved tasks are hidden here — this list is for what still needs
     // attention (active, awaiting review, or failed), not a completion archive.
-    const notAchieved = targets.filter(t=>t.status!=='achieved');
+    // Except, with one worker chosen, a recent one-off with no day set: the
+    // day it was for can still be filled in after it is approved.
+    const weekAgo = addDaysMY(todayStr(), -7);
+    const needsDay = t => filterId !== 'all' && t.status === 'achieved' && t.isDaily && t.isRevived && !cameFromFail(t) && !t.forDate && !t.restored && String(t.createdAt || '') >= weekAgo;
+    const notAchieved = targets.filter(t=>t.status!=='achieved' || needsDay(t));
     const filtered = filterId==='all' ? notAchieved : notAchieved.filter(t=>t.workerId===filterId);
-    const statusWeight = { active:0, failed:1 };
+    const statusWeight = { active:0, failed:1, achieved:2 };
     const sorted = filtered.slice().sort((a,b)=>{
       const wA = statusWeight[a.status] ?? 0, wB = statusWeight[b.status] ?? 0;
       if(wA!==wB) return wA-wB;
@@ -14438,11 +14450,32 @@
           ${t.status==='active' && !pending ? `<div class="target-actions">
             <button class="btn btn-amber btn-sm" data-achieve="${t.id}">Mark Achieved</button>
             <button class="btn btn-ghost btn-sm" data-remove="${t.id}">Remove</button></div>` : ''}
+          ${t.isDaily && t.isRevived && !cameFromFail(t) && !t.forDate && (t.status==='active' || t.status==='achieved') ? `<label style="display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin-top:8px;font-size:12px;color:var(--muted);">For an earlier day
+            <input type="date" data-fordate="${t.id}" max="${addDaysMY(todayStr(), -1)}" style="padding:5px 8px;border:1.5px solid var(--line);border-radius:8px;font-family:inherit;font-size:12.5px;">
+            <button class="btn btn-ghost btn-sm" data-fordate-save="${t.id}">Save day</button></label>` : ''}
           ${cameFromFail(t) && !t.revivedForDate && t.status==='active' ? `<label style="display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12px;color:var(--muted);">Failed on
             <input type="date" data-faildate="${t.id}" max="${todayStr()}" style="padding:5px 8px;border:1.5px solid var(--line);border-radius:8px;font-family:inherit;font-size:12.5px;">
             <button class="btn btn-ghost btn-sm" data-faildate-save="${t.id}">Save date</button></label>` : ''}
         </div>`;
     }).join('') + `</div>`;
+    // A one-off task given for a day already past. Saved for every one-off that
+    // worker was given the same day, so five need setting only once.
+    listEl.querySelectorAll('[data-fordate-save]').forEach(btn=>{
+      btn.onclick = async ()=>{
+        const id = btn.dataset.fordateSave, val = listEl.querySelector(`[data-fordate="${id}"]`).value;
+        const task = sorted.find(x => x.id === id);
+        if(!val || !task || val >= todayStr()){ alert('Choose the earlier day these tasks are for.'); return; }
+        const same = (await getTargets()).filter(x => x.workerId === task.workerId && x.isDaily && x.isRevived && !cameFromFail(x) && !x.forDate && x.createdAt === task.createdAt);
+        const who = (workers.find(w => w.id === task.workerId) || {}).name || 'this worker';
+        if(!confirm(`Set ${val} as the day for ${same.length} one-off task${same.length===1?'':'s'} given to ${who} on ${task.createdAt}?`)) return;
+        btn.disabled = true; btn.textContent = 'Saving…';
+        const ch = {}; same.forEach(x => { ch[x.id] = { forDate: val }; });
+        if(!(await applyTargetDeltas({ fieldChanges: ch }))){ btn.disabled = false; btn.textContent = 'Save day'; alert('Could not save the day. Try again.'); return; }
+        adminLog('Set the day for one-off tasks', who + ' · ' + same.length + ' task(s) · for ' + val);
+        cacheDrop(K_STREAK);
+        drawTargetList(document.getElementById('t-filter').value, workers);
+      };
+    });
     // Tasks revived before the failed date was kept: the admin fills it in.
     listEl.querySelectorAll('[data-faildate-save]').forEach(btn=>{
       btn.onclick = async ()=>{
@@ -17715,10 +17748,14 @@
         msg.textContent = 'Give it a task name and a point value above zero.';
         return;
       }
+      const forDate = document.getElementById('r-oneoff-for').value || null;
+      if(forDate && forDate >= todayStr()){
+        msg.style.color = 'var(--red)'; msg.textContent = 'The earlier day must be before today. Leave it empty for an ordinary one-off task.'; return;
+      }
       this.disabled = true; this.textContent = 'Adding…';
       try{
-        const note = await addOneOffTask({ workerId, title, points, requiresPhoto });
-        try{ const w = (await getWorkers()).find(x => x.id === workerId); adminLog('Gave a one-off task', ((w && w.name) || workerId) + ' · ' + title + ' · ' + points + ' pts'); }catch(e){}
+        const note = await addOneOffTask({ workerId, title, points, requiresPhoto, forDate });
+        try{ const w = (await getWorkers()).find(x => x.id === workerId); adminLog('Gave a one-off task', ((w && w.name) || workerId) + ' · ' + title + ' · ' + points + ' pts' + (forDate ? ' · for ' + forDate : '')); }catch(e){}
         msg.style.color = 'var(--green)';
         msg.textContent = 'Added — ' + note + '. Ask them to refresh the app.';
         document.getElementById('r-oneoff-title').value = '';
