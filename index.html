@@ -805,7 +805,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-29a';
+  const APP_BUILD = '2026-12-29b';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -3761,6 +3761,8 @@
       const cand = fails.filter(f => f.type === 'daily' && f.taskDate && f.title && String(f.failedAt || '') >= since);
       if(!cand.length) return 0;
       const norm = x => String(x || '').trim().toLowerCase();
+      // Work approved on a make-up task is not work for that day's own task.
+      const makeUps = new Set((await getTargets()).filter(t => t.isRevived).map(t => t.id));
       const byWorker = {};
       for(const w of [...new Set(cand.map(f => f.workerId))]){
         const snap = await db.collection(SUBS_COLLECTION).where('workerId', '==', w).get();
@@ -3768,7 +3770,8 @@
       }
       const drop = new Set();
       cand.forEach(f => {
-        const hit = (byWorker[f.workerId] || []).some(x =>
+        const hit = (byWorker[f.workerId] || []).some(x => (f.targetId && x.targetId === f.targetId) ||
+          !f.revivedForDate && !makeUps.has(f.targetId) && !makeUps.has(x.targetId) &&
           (norm(x.taskTitle) === norm(f.title) || (f.templateId && x.templateId === f.templateId)) &&
           dailyDayOfSubmission(x.submittedAt) === f.taskDate);
         if(hit) drop.add(f.id);
@@ -3793,7 +3796,7 @@
       const today = todayStr();
       const since = addDaysMY(mondayOfWeekMY(today), -14);
       const working = await getList(K_TARGETS);
-      const cand = working.filter(t => t && t.isWeekly && t.weekOf && t.weekOf >= since && t.status !== 'achieved');
+      const cand = working.filter(t => t && t.isWeekly && !t.isRevived && t.weekOf && t.weekOf >= since && t.status !== 'achieved');
       if(!cand.length) return 0;
       const ms = partsOf(await getDoneMonths(), new Set([since.slice(0, 7), today.slice(0, 7), addDaysMY(today, -20).slice(0, 7)]));
       const done = new Set();
@@ -6090,6 +6093,9 @@ const pts = d => Number(d.points) || DEMERIT_POINTS;
         // (the duplicate-cleanup case); a different day is a different task.
         if(t && t.templateId)
           pendingByTemplate.add(t.workerId + '::' + t.templateId + '::' + t.createdAt);
+        // A make-up task carries the same title as that day's own task, but it
+        // is separate work and must not stand in for it.
+        if(t && t.isRevived) return;
         const day = dailyDayOfSubmission(s.submittedAt);
         if(!day) return;
         if(s.templateId) pendingOrphanDay.add(s.workerId + '::tpl::' + s.templateId + '::' + day);
@@ -6097,24 +6103,30 @@ const pts = d => Number(d.points) || DEMERIT_POINTS;
       });
     }
     const hasPendingWork = t =>
-      pendingTargetIds.has(t.id) ||
+      pendingTargetIds.has(t.id) || (!t.isRevived && (
       (t.templateId && pendingByTemplate.has(t.workerId + '::' + t.templateId + '::' + t.createdAt)) ||
       (t.templateId && pendingOrphanDay.has(t.workerId + '::tpl::' + t.templateId + '::' + t.createdAt)) ||
-      pendingOrphanDay.has(t.workerId + '::ttl::' + t.title + '::' + t.createdAt);
+      pendingOrphanDay.has(t.workerId + '::ttl::' + t.title + '::' + t.createdAt)));
     // A twin copy of the same task, same person, same day or week, that was
     // already approved. Two copies can exist when a task is changed or
     // re-added mid-day: the worker sends one up, the other is left behind,
     // and without this the leftover failed at 5am even though the work was
     // approved.
+    //
+    // Make-up tasks are never a twin, either way round. A task revived onto
+    // today has the same title as today's own copy; once the make-up was
+    // approved, today's copy was taken for a leftover and removed at 5am
+    // with no fail on record, so a missed day looked partly done.
     const approvedTwin = new Set();
     targets.forEach(x => {
-      if(x.status !== 'achieved') return;
+      if(x.status !== 'achieved' || x.isRevived) return;
       const when = x.isDaily ? x.createdAt : (x.isWeekly ? x.weekOf : null);
       if(!when) return;
       approvedTwin.add(x.workerId + '::ttl::' + String(x.title || '').trim().toLowerCase() + '::' + when);
       if(x.templateId) approvedTwin.add(x.workerId + '::tpl::' + x.templateId + '::' + when);
     });
     const hasApprovedTwin = t => {
+      if(t.isRevived) return false;
       const when = t.isDaily ? t.createdAt : t.weekOf;
       return approvedTwin.has(t.workerId + '::ttl::' + String(t.title || '').trim().toLowerCase() + '::' + when) ||
         (t.templateId && approvedTwin.has(t.workerId + '::tpl::' + t.templateId + '::' + when));
