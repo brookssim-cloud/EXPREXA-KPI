@@ -95,6 +95,23 @@
 
   .card{background:var(--card); border-radius:var(--radius); padding:18px; border:1px solid var(--line); margin-bottom:14px;}
   .card h3{margin:0 0 14px; font-family:'Space Grotesk',sans-serif; font-size:15px; display:flex; align-items:center; gap:8px;}
+  /* The worker's own demerits, folded under their points balance */
+  .dmr{padding:0; overflow:hidden; border-color:#F0CFCB;}
+  .dmr summary{display:flex; align-items:center; gap:12px; padding:14px 16px; cursor:pointer; list-style:none;}
+  .dmr summary::-webkit-details-marker{display:none;}
+  .dmr-ic{flex:none; width:38px; height:38px; border-radius:50%; background:#FDECEA; display:flex; align-items:center; justify-content:center; font-size:18px;}
+  .dmr-t{flex:1; min-width:0;}
+  .dmr-t b{display:block; font-family:'Space Grotesk',sans-serif; font-size:16px; line-height:1.25; color:var(--ink);}
+  .dmr-t small{display:block; font-size:12px; line-height:1.35; color:var(--muted); margin-top:2px;}
+  .dmr .dmr-opened, .dmr[open] .dmr-shut{display:none;} .dmr[open] .dmr-opened{display:block;}
+  .dmr-off{flex:none; font-size:13.5px; font-weight:700; color:#A93226; background:#FDECEA; border-radius:99px; padding:5px 11px; white-space:nowrap;}
+  .dmr-ch{flex:none; color:var(--muted); transition:transform .15s;} .dmr[open] .dmr-ch{transform:rotate(180deg);}
+  .dmr-list{padding:0 16px;}
+  .dmr-row{padding:12px 0 14px; border-top:1px solid var(--line);}
+  .dmr-meta{display:flex; justify-content:space-between; gap:10px; font-size:12.5px; color:var(--muted);} .dmr-meta b{color:#A93226;}
+  .dmr-why{font-size:14.5px; line-height:1.45; color:var(--ink); margin-top:4px; overflow-wrap:anywhere; white-space:pre-line;}
+  .dmr-note{background:#FDF5F4; padding:13px 16px 14px; font-size:12.5px; line-height:1.5; color:#5A6278;}
+  .dmr-note p{margin:0 0 9px;} .dmr-note p b{color:#A93226;} .dmr-note .dmr-ask{margin:0; color:var(--ink); font-weight:600;}
   .eyebrow{font-family:'IBM Plex Mono',monospace; font-size:10.5px; letter-spacing:0.1em; text-transform:uppercase; color:var(--amber-dark); margin-bottom:6px;}
   .help{font-size:12.5px; color:var(--muted); line-height:1.5; margin-bottom:12px;}
 
@@ -788,7 +805,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-28i';
+  const APP_BUILD = '2026-12-29a';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -5127,13 +5144,23 @@
         .sort((a,b) => String(b.loggedAt||'').localeCompare(String(a.loggedAt||'')));
       if(!mine.length){ el.innerHTML = ''; return; }
       const off = mine.reduce((n,d) => n + (Number(d.points) || DEMERIT_POINTS), 0);
-      el.innerHTML = `<details style="margin:10px 0 0;padding:10px 12px;border-radius:10px;background:#FDF2F1;border:1px solid #F2C4BE;">
-        <summary style="cursor:pointer;font-size:12.5px;font-weight:700;color:#A93226;">⚠️ ${mine.length} demerit${mine.length===1?'':'s'} · −${off} pts
-          <span style="font-weight:500;color:#A93226;opacity:.8;"> · Demerit · tap to see</span></summary>
-        ${mine.map(d => `<div style="padding:6px 0 0;margin-top:6px;border-top:1px solid #F2C4BE;font-size:12px;color:var(--ink);">
-          ${escapeHtml(d.reason)}<div style="font-size:10.5px;color:var(--muted);">${d.date || ''} · −${Number(d.points)||DEMERIT_POINTS} pts</div></div>`).join('')}
-        <div style="font-size:10.5px;color:var(--muted);margin-top:6px;">Each demerit takes ${DEMERIT_POINTS} points off your points and ranking. <b style="color:#A93226;">Too many demerits will affect your Quality, and in the end your Score.</b>
-          <span style="color:#0f766e;">Terlalu banyak demerit akan menjejaskan Kualiti anda, dan akhirnya Skor anda.</span> Think it's wrong? Speak to admin.</div>
+const pts = d => Number(d.points) || DEMERIT_POINTS;
+      const day = iso => { const m = /^(\d{4})-(\d\d)-(\d\d)/.exec(iso || ''); return m ? Number(m[3]) + ' ' + ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][m[2]-1] + ' ' + m[1] : ''; };
+      el.innerHTML = `<details class="card dmr">
+        <summary>
+          <span class="dmr-ic">⚠️</span>
+          <span class="dmr-t"><b>${mine.length} demerit${mine.length===1?'':'s'}</b><small class="dmr-shut">See why · Lihat sebab</small><small class="dmr-opened">Close · Tutup</small></span>
+          <span class="dmr-off">−${off} pts</span>
+          <svg class="dmr-ch" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6l4 4 4-4"/></svg>
+        </summary>
+        <div class="dmr-list">${mine.map(d => `<div class="dmr-row">
+          <div class="dmr-meta"><span>${day(d.date)}</span><b>−${pts(d)} pts</b></div>
+          <div class="dmr-why">${escapeHtml(d.reason)}</div></div>`).join('')}</div>
+        <div class="dmr-note">
+          <p><b>Too many demerits will affect your Quality, and in the end your Score.</b> Each one takes ${DEMERIT_POINTS} points off your points and ranking.</p>
+          <p><b>Terlalu banyak demerit akan menjejaskan Kualiti anda, dan akhirnya Skor anda.</b> Setiap satu menolak ${DEMERIT_POINTS} mata daripada mata dan kedudukan anda.</p>
+          <p class="dmr-ask">Think it's wrong? Speak to admin.<br>Rasa tidak betul? Hubungi admin.</p>
+        </div>
       </details>`;
     }catch(e){ el.innerHTML = ''; }
   }
