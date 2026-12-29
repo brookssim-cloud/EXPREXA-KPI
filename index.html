@@ -805,7 +805,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-29b';
+  const APP_BUILD = '2026-12-29c';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -3753,13 +3753,28 @@
   let _failedApprovedHealed = false;
   // A daily task failed while another copy of the same task, same person,
   // same day, was approved (two copies after a task was changed mid-day).
-  // Looks back two weeks; each worker's submissions are read once.
+  //
+  // Checking a fail means reading all of that worker's submissions, so it is
+  // not repeated on every admin open: the fails already looked at today are
+  // remembered for the whole team. Each fail is looked at again on the next
+  // days until it is four days old, in case an approval came late.
+  const K_HEAL_CHECK = 'perf-heal-check';
   async function healFailsWithApprovedTwin(){
     try{
       const fails = await getFails();
-      const since = new Date(Date.now() - 14 * 86400000).toISOString();
-      const cand = fails.filter(f => f.type === 'daily' && f.taskDate && f.title && String(f.failedAt || '') >= since);
+      if(_failsPartial) return 0;
+      const since = new Date(Date.now() - 4 * 86400000).toISOString();
+      const recent = fails.filter(f => f.type === 'daily' && f.taskDate && f.title && String(f.failedAt || '') >= since);
+      if(!recent.length) return 0;
+      const mdoc = await db.collection('appdata').doc(K_HEAL_CHECK).get();
+      const mark = (mdoc.exists && mdoc.data().value) || {};
+      const looked = new Set(mark.date === todayStr() ? (mark.ids || []) : []);
+      const cand = recent.filter(f => !looked.has(f.id));
       if(!cand.length) return 0;
+      // Remembered only once the check has gone all the way through, so a
+      // check cut short is simply done again.
+      const remember = () => db.collection('appdata').doc(K_HEAL_CHECK)
+        .set({ value: { date: todayStr(), ids: [...new Set([...looked, ...cand.map(f => f.id)])] } }).catch(() => {});
       const norm = x => String(x || '').trim().toLowerCase();
       // Work approved on a make-up task is not work for that day's own task.
       const makeUps = new Set((await getTargets()).filter(t => t.isRevived).map(t => t.id));
@@ -3776,13 +3791,14 @@
           dailyDayOfSubmission(x.submittedAt) === f.taskDate);
         if(hit) drop.add(f.id);
       });
-      if(!drop.size) return 0;
+      if(!drop.size){ await remember(); return 0; }
       const fresh = await getFails();
       const failedIds = fresh.filter(f => drop.has(f.id)).map(f => f.targetId).filter(Boolean);
-      await setFailsAndCounts(fresh.filter(f => !drop.has(f.id)));
+      if(!await setFailsAndCounts(fresh.filter(f => !drop.has(f.id)))) return 0;
       if(failedIds.length) await applyTargetDeltas({ removeIds: failedIds });
       await recomputeAndPublishScores();
       adminLog('Removed fails for work approved on another copy', drop.size + ' fail(s)', 'review');
+      await remember();
       return drop.size;
     }catch(e){ console.error('Approved-twin fail repair skipped:', e); return 0; }
   }
