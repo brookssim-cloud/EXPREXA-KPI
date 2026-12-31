@@ -805,7 +805,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-29c';
+  const APP_BUILD = '2026-12-31a';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -9852,10 +9852,12 @@ const pts = d => Number(d.points) || DEMERIT_POINTS;
     };
     document.getElementById('wp-view-lb').onclick = ()=> renderWorkerLeaderboard(body, worker);
     document.getElementById('wp-view-clients').onclick = ()=> renderWorkerClients(body, worker);
-    // The button shows only for someone listed on at least one client.
+    // For someone listed on at least one client, and for every head, who
+    // sees the whole list.
     getClients().then(cl => {
       const b = document.getElementById('wp-clients-btn');
-      if(b && cl.some(c => clientHasWorker(c, worker.id))) b.style.display = 'flex';
+      if(b && worker.isHead){ document.getElementById('wp-view-clients').textContent = '👥 All clients'; if(cl.length) b.style.display = 'flex'; }
+      else if(b && cl.some(c => clientHasWorker(c, worker.id))) b.style.display = 'flex';
     }).catch(()=>{});
     const teamBtn = document.getElementById('wp-view-team');
     if(teamBtn) teamBtn.onclick = ()=> renderHeadReview(body, worker);
@@ -10800,7 +10802,7 @@ const pts = d => Number(d.points) || DEMERIT_POINTS;
       <style>
         .cg-fit .cg{table-layout:fixed;font-size:11.5px;} .cg-fit .cg th,.cg-fit .cg td{padding:7px 4px;}
         .cg-fit .cg .cg-name{width:20%;word-break:normal;overflow-wrap:break-word;}
-        .cg-fit .cg-a,.cg-fit .cg-o,.cg-fit .cg-c{font-size:10px;padding:2px 5px;white-space:normal;word-break:normal;overflow-wrap:break-word;letter-spacing:-.01em;}
+        .cg-fit .cg-a,.cg-fit .cg-o,.cg-fit .cg-c{font-size:10px;padding:3px 6px;border-radius:8px;white-space:normal;word-break:normal;overflow-wrap:break-word;letter-spacing:-.01em;}
         .cg-fit .cg tr.cg-me td{background:transparent;}
         .cg-fit .cg thead th{font-size:10px;letter-spacing:.02em;}
         .cg-fit.cg-wrap{overflow:visible;max-height:none;}
@@ -10819,8 +10821,9 @@ const pts = d => Number(d.points) || DEMERIT_POINTS;
       </style>
       <div style="display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;font-size:12px;margin:2px 0 8px;">
         ${opts.noLoad ? '' : nGaps ? `<span class="cg-gap">${nGaps} client${nGaps === 1 ? '' : 's'} missing a role</span>` : (clients.length ? '<span style="color:#0B7A55;font-weight:600;">✓ Every client covered</span>' : '')}
-        <input type="search" id="cg-search" placeholder="Search client or person…" style="width:auto;flex:1;min-width:150px;max-width:260px;margin-left:auto;padding:6px 9px;font-size:12.5px;">
+        <input type="search" id="cg-search" placeholder="Search client or person…" style="width:auto;flex:1;min-width:150px;max-width:260px;margin-left:auto;padding:9px 12px;font:inherit;font-size:13px;border:1.5px solid var(--line,#E2E6EE);border-radius:10px;background:#fff;color:var(--ink);">
       </div>
+      <div id="cg-found" style="font-size:12px;font-weight:600;color:var(--muted);"></div>
       ${clients.length ? `<div class="cg-wrap${opts.fit ? ' cg-fit' : ''}"><table class="cg">
         <thead><tr><th class="h-cl">Client</th><th class="h-a">Admin</th><th class="h-o">Operation</th><th class="h-c">Customer service</th></tr></thead>
         <tbody>${clients.map(c => {
@@ -10837,7 +10840,9 @@ const pts = d => Number(d.points) || DEMERIT_POINTS;
     const q = root.querySelector('#cg-search');
     if(q) q.oninput = () => {
       const t = q.value.trim().toLowerCase();
-      root.querySelectorAll('[data-cg-row]').forEach(r => r.classList.toggle('cg-hide', !!t && !r.dataset.cgRow.includes(t)));
+      let n = 0;
+      root.querySelectorAll('[data-cg-row]').forEach(r => { const hit = !t || r.dataset.cgRow.includes(t); r.classList.toggle('cg-hide', !hit); if(hit) n++; });
+      const say = root.querySelector('#cg-found'); if(say) say.textContent = !t ? '' : n ? n + ' client' + (n === 1 ? '' : 's') + ' found' : 'No client or person matches.';
     };
     if(onEdit) root.querySelectorAll('[data-cg-edit]').forEach(tr => tr.onclick = () => onEdit(tr.dataset.cgEdit));
   }
@@ -10880,7 +10885,7 @@ const pts = d => Number(d.points) || DEMERIT_POINTS;
           <h3 style="margin:0;">Client coverage</h3>
           <button class="btn btn-ghost btn-sm" id="cg-png" type="button">⬇ Download picture</button>
         </div>
-        <div class="help" style="margin-top:6px;">Who handles which client. Tap a client to change its people in the form below. Every worker can see this from their own page; only admins can change it.</div>
+        <div class="help" style="margin-top:6px;">Who handles which client. Tap a client to change its people in the form below. Heads can see and search the whole list from their own page. Other workers see only the clients they are on. Only admins can change it.</div>
         <div id="cg-host">${clientGridHtml(clients, workers, { editable: true })}</div>
       </div>
       <div class="card" id="cl-form-card">
@@ -11059,14 +11064,15 @@ const pts = d => Number(d.points) || DEMERIT_POINTS;
     clients.sort((a, b) => String(a.name).localeCompare(String(b.name)));
     const byId = new Map(workers.map(w => [w.id, w]));
     // A worker sees only the clients they are on, with everyone else who
-    // handles those clients; the rest of the list stays with the admins.
+    // handles those clients. A head sees and searches the whole list.
+    const head = !!worker.isHead;
     const mine = clients.filter(c => clientHasWorker(c, worker.id));
     body.innerHTML = `
       <a class="backlink" href="#" id="wp-back">&lsaquo; Back to my dashboard</a>
-      <div class="eyebrow" style="margin-top:14px;margin-bottom:6px;">My clients · Pelanggan saya</div>
+      <div class="eyebrow" style="margin-top:14px;margin-bottom:6px;">${head ? 'All clients · Semua pelanggan' : 'My clients · Pelanggan saya'}</div>
       <div class="card" style="padding:12px 8px;">
-        <div style="font-weight:700;font-size:13.5px;margin:0 4px 4px;">You handle ${mine.length} client${mine.length === 1 ? '' : 's'} · Anda mengendalikan ${mine.length} pelanggan</div>
-        ${clientGridHtml(mine, workers, { meId: worker.id, fit: true, noLoad: true })}
+        <div style="font-weight:700;font-size:13.5px;margin:0 4px 4px;">${head ? `${clients.length} client${clients.length === 1 ? '' : 's'}${mine.length ? ` · you handle ${mine.length}` : ''} · view only` : `You handle ${mine.length} client${mine.length === 1 ? '' : 's'} · Anda mengendalikan ${mine.length} pelanggan`}</div>
+        ${clientGridHtml(head ? clients : mine, workers, { meId: worker.id, fit: true, noLoad: !head })}
       </div>`;
     document.getElementById('wp-back').onclick = e => { e.preventDefault(); renderWorkerDashboard(body, worker); };
     wireClientGrid(body);
