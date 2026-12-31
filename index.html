@@ -805,7 +805,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-31d';
+  const APP_BUILD = '2026-12-31e';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -9852,11 +9852,10 @@ const pts = d => Number(d.points) || DEMERIT_POINTS;
     };
     document.getElementById('wp-view-lb').onclick = ()=> renderWorkerLeaderboard(body, worker);
     document.getElementById('wp-view-clients').onclick = ()=> renderWorkerClients(body, worker);
-    // For someone listed on at least one client, and for every head, who
-    // sees the whole list.
+    // For someone listed on at least one client, or allowed to see them all.
     getClients().then(cl => {
       const b = document.getElementById('wp-clients-btn');
-      if(b && worker.isHead){ document.getElementById('wp-view-clients').textContent = '👥 All clients'; if(cl.length) b.style.display = 'flex'; }
+      if(b && canSeeAllClients(worker)){ document.getElementById('wp-view-clients').textContent = '👥 All clients'; if(cl.length) b.style.display = 'flex'; }
       else if(b && cl.some(c => clientHasWorker(c, worker.id))) b.style.display = 'flex';
     }).catch(()=>{});
     const teamBtn = document.getElementById('wp-view-team');
@@ -10797,6 +10796,21 @@ const pts = d => Number(d.points) || DEMERIT_POINTS;
       'Update the client on each shipment stage | Maklumkan pelanggan setiap peringkat shipment',
       'Tell the client early if there is a delay or problem | Maklumkan pelanggan awal jika ada kelewatan atau masalah',
       'Follow up on complaints until they are solved | Susul aduan sehingga selesai' ] } ];
+  // Who may see every client. Off for everyone, heads too, until an admin
+  // ticks them on the Clients tab. Kept on the person's own record.
+  const canSeeAllClients = w => !!(w && w.viewAllClients === true);
+  async function setSeeAllClients(id, on){
+    const ref = db.collection('appdata').doc(K_WORKERS);
+    // Only this one tick is changed, on the list as it is right now.
+    await db.runTransaction(async tx => {
+      const d = await tx.get(ref), list = d.exists ? d.data().value : null;
+      const w = Array.isArray(list) ? list.find(x => x && x.id === id) : null;
+      if(!w) throw new Error('worker not found');
+      if(on) w.viewAllClients = true; else delete w.viewAllClients;
+      tx.set(ref, { value: list });
+    });
+    cacheDrop(K_WORKERS);
+  }
   async function getClientRoles(){
     const saved = await getList(K_CLIENT_ROLES);
     return CLIENT_ROLES.map(r => { const m = (Array.isArray(saved) ? saved : []).find(x => x && x.k === r.k); return m ? { ...r, sum: m.sum || '', lines: m.lines || [] } : r; });
@@ -10943,9 +10957,22 @@ const pts = d => Number(d.points) || DEMERIT_POINTS;
           <div style="display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;"><button class="btn btn-ghost btn-sm" id="cr-edit" type="button">✏️ Edit roles</button>
           <button class="btn btn-ghost btn-sm" id="cg-png" type="button">⬇ Download picture</button></div>
         </div>
-        <div class="help" style="margin-top:6px;">Who handles which client. Tap a client to change its people in the form below. Heads can see and search the whole list from their own page. Other workers see only the clients they are on. Only admins can change it.</div>
+        <div class="help" style="margin-top:6px;">Who handles which client. Tap a client to change its people in the form below. Each person sees only their own clients, unless you tick them under <b>Who can view all clients</b> below. Only admins can change the list.</div>
         <div id="cr-host">${clientRolesHtml(roles, {})}</div>
         <div id="cg-host">${clientGridHtml(clients, workers, { editable: true })}</div>
+      </div>
+      <div class="card">
+        <style>
+          .ca{display:grid;grid-template-columns:1fr 1fr;gap:0 18px;margin-top:8px;} @media(max-width:560px){.ca{grid-template-columns:1fr;}}
+          .ca label{display:flex;align-items:center;gap:10px;padding:9px 0;border-top:1px solid var(--line,#E2E6EE);cursor:pointer;min-width:0;margin:0;font-weight:400;text-transform:none;letter-spacing:0;}
+          .ca input{width:18px;height:18px;margin:0;flex:none;accent-color:#0B7A55;} .ca b{display:block;font-size:13px;font-weight:600;line-height:1.3;color:var(--ink);overflow-wrap:anywhere;} .ca small{display:block;font-size:11.5px;color:var(--muted);margin-top:1px;}
+        </style>
+        <h3>Who can view all clients (<span id="ca-n"></span>)</h3>
+        <div class="help">Tick a person to let them view and search every client. Without a tick, they see only the clients they are assigned to. It saves by itself, and they still cannot change anything.</div>
+        <input type="search" id="ca-q" placeholder="Search name..." autocomplete="off" style="width:100%;box-sizing:border-box;padding:9px 12px;font:inherit;font-size:13px;border:1.5px solid var(--line,#E2E6EE);border-radius:10px;background:#fff;color:var(--ink);">
+        <div class="ca">${people.map(w => { const n = clients.filter(c => clientHasWorker(c, w.id)).length;
+          return `<label data-ca-row="${escapeHtml(String(w.name).toLowerCase())}"><input type="checkbox" data-ca="${escapeHtml(w.id)}" ${canSeeAllClients(w) ? 'checked' : ''}><span style="min-width:0;"><b>${escapeHtml(w.name)}</b><small>${w.isHead ? 'Head · ' : isSubHead(w) ? 'Sub head · ' : ''}${n ? n + ' own client' + (n === 1 ? '' : 's') : 'no clients assigned'}</small></span></label>`; }).join('')}</div>
+        <div id="ca-msg" style="margin-top:8px;font-size:12.5px;min-height:17px;"></div>
       </div>
       <div class="card" id="cl-form-card">
         <h3>${editing ? 'Edit client' : 'Add a client'}</h3>
@@ -10974,6 +11001,18 @@ const pts = d => Number(d.points) || DEMERIT_POINTS;
           </div>`).join('') || '<div class="help">No clients yet. Add the first one above.</div>'}
       </div>`;
     wireClientGrid(el, id => renderClientsAdmin(id));
+    const boxes = [...el.querySelectorAll('[data-ca]')], caMsg = document.getElementById('ca-msg');
+    const caCount = () => { document.getElementById('ca-n').textContent = boxes.filter(b => b.checked).length; }; caCount();
+    document.getElementById('ca-q').oninput = e => { const t = e.target.value.trim().toLowerCase(); el.querySelectorAll('[data-ca-row]').forEach(r => { r.style.display = !t || r.dataset.caRow.includes(t) ? '' : 'none'; }); };
+    boxes.forEach(b => b.onchange = async () => {
+      const w = byId.get(b.dataset.ca), on = b.checked; b.disabled = true; caMsg.style.color = 'var(--muted)'; caMsg.textContent = 'Saving…';
+      try{
+        await setSeeAllClients(w.id, on);
+        caMsg.style.color = '#0B7A55'; caMsg.textContent = on ? `✓ ${w.name} can now view all clients.` : `✓ ${w.name} now sees only their own clients.`;
+        adminLog(on ? 'Allowed to view all clients' : 'Stopped from viewing all clients', w.name);
+      }catch(e){ console.error('client view tick not saved:', e); b.checked = !on; caMsg.style.color = 'var(--red)'; caMsg.textContent = 'Not saved. Try again.'; }
+      b.disabled = false; caCount();
+    });
     document.getElementById('cr-edit').onclick = function(){
       const host = document.getElementById('cr-host'); this.style.display = 'none';
       host.innerHTML = `<div style="border:1px solid var(--line,#E2E6EE);border-radius:10px;padding:12px;margin:10px 0 14px;">
@@ -11149,16 +11188,17 @@ const pts = d => Number(d.points) || DEMERIT_POINTS;
     const [clients, workers, roles] = await Promise.all([getClients(), getWorkers(), getClientRoles()]);
     clients.sort((a, b) => String(a.name).localeCompare(String(b.name)));
     // A worker sees only the clients they are on, with everyone else who
-    // handles those clients. A head sees and searches the whole list.
-    const head = !!worker.isHead;
+    // handles those clients. Whoever an admin has ticked sees and searches
+    // the whole list. Read from the list just loaded, so a change counts now.
+    const all = canSeeAllClients(workers.find(w => w.id === worker.id));
     const mine = clients.filter(c => clientHasWorker(c, worker.id));
     body.innerHTML = `
       <a class="backlink" href="#" id="wp-back">&lsaquo; Back to my dashboard</a>
-      <div class="eyebrow" style="margin-top:14px;margin-bottom:6px;">${head ? 'All clients · Semua pelanggan' : 'My clients · Pelanggan saya'}</div>
+      <div class="eyebrow" style="margin-top:14px;margin-bottom:6px;">${all ? 'All clients · Semua pelanggan' : 'My clients · Pelanggan saya'}</div>
       <div class="card" style="padding:12px 8px;">
-        <div style="font-weight:700;font-size:13.5px;margin:0 4px 4px;">${head ? `${clients.length} client${clients.length === 1 ? '' : 's'}${mine.length ? ` · you handle ${mine.length}` : ''} · view only` : `You handle ${mine.length} client${mine.length === 1 ? '' : 's'} · Anda mengendalikan ${mine.length} pelanggan`}</div>
+        <div style="font-weight:700;font-size:13.5px;margin:0 4px 4px;">${all ? `${clients.length} client${clients.length === 1 ? '' : 's'}${mine.length ? ` · you handle ${mine.length}` : ''} · view only` : `You handle ${mine.length} client${mine.length === 1 ? '' : 's'} · Anda mengendalikan ${mine.length} pelanggan`}</div>
         ${clientRolesHtml(roles, { mine: roles.filter(r => mine.some(c => (c[r.ids] || []).includes(worker.id))).map(r => r.k) })}
-        ${clientGridHtml(head ? clients : mine, workers, { meId: worker.id, fit: true, noLoad: !head })}
+        ${all || mine.length ? clientGridHtml(all ? clients : mine, workers, { meId: worker.id, fit: true, noLoad: !all }) : '<div class="empty">You are not on any client yet. · Anda belum ditugaskan kepada mana-mana pelanggan.</div>'}
       </div>`;
     document.getElementById('wp-back').onclick = e => { e.preventDefault(); renderWorkerDashboard(body, worker); };
     wireClientGrid(body);
