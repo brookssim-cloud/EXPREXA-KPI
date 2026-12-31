@@ -805,7 +805,7 @@
   // keeps running whatever build it last fetched, so there has to be a way
   // to see which one that is and to ask for a newer one without clearing
   // anything by hand. Bumped on every upload.
-  const APP_BUILD = '2026-12-31a';
+  const APP_BUILD = '2026-12-31c';
   // The address to hand a worker. Built from wherever the app is actually
   // being served from, so it stays right if the repo or folder is renamed,
   // and strips any #worker the admin happens to be sitting on.
@@ -3906,7 +3906,7 @@
   const STORAGE_WARN_PCT = 80;
   const STORAGE_NAMES = { 'perf-targets':'Task list', 'perf-ledger':'Points ledger', 'perf-fails':'Fail records',
     'perf-redemptions-v2':'Reward redemptions', 'perf-sidequests':'Challenger tasks', 'perf-workers':'Workers',
-    'perf-settings':'Settings', 'perf-targets-done-summary':'Finished-work summary' };
+    'perf-settings':'Settings', 'perf-client-roles':'Client role explanations', 'perf-targets-done-summary':'Finished-work summary' };
   let _storageLooked = false;
   async function measureStorage(){
     // Set the ledger's older days aside first if it is due, so the warning is
@@ -10773,6 +10773,51 @@ const pts = d => Number(d.points) || DEMERIT_POINTS;
   // so opening it costs one read.
   const K_CLIENTS = 'perf-clients';
   async function getClients(){ return getList(K_CLIENTS); }
+  // What Admin, Operation and Customer service each do for a client. One line
+  // per task, "English | Malay". Admins can reword it on the Clients tab;
+  // until they do, this wording is shown.
+  const K_CLIENT_ROLES = 'perf-client-roles';
+  const CLIENT_ROLES = [
+    { k:'a', ids:'adminIds', name:'Admin', cls:'h-a', sum:'Handles quotations, documents and payment | Urus sebut harga, dokumen dan bayaran', lines:[
+      'Prepare and send quotations | Sediakan dan hantar sebut harga',
+      'Prepare and process shipping documents before cut-off (AWB, BL, DO, manifest) | Sedia dan proses dokumen shipment sebelum cut-off (AWB, BL, DO, manifest)',
+      "Check that the client's documents are complete and correct | Pastikan dokumen pelanggan lengkap dan betul",
+      'Follow up with agents on clearance and arrival time | Susul ejen tentang clearance dan masa tiba',
+      'Keep booking and manifest records up to date | Kemas kini rekod booking dan manifest',
+      'Match the billing paperwork and file it | Padankan dokumen bil dan failkan',
+      'Collect payment from the client | Kutip bayaran daripada pelanggan' ] },
+    { k:'o', ids:'opsIds', name:'Operation', cls:'h-o', sum:'Handles the cargo | Urus kargo', lines:[
+      'Receive, count and check the cargo | Terima, kira dan periksa kargo',
+      'Arrange lorry, driver and manpower | Atur lori, pemandu dan tenaga kerja',
+      'Make sure loading and delivery follow the schedule and SOP | Pastikan muatan dan penghantaran ikut jadual dan SOP',
+      'Report damaged or missing cargo straight away | Lapor kargo rosak atau hilang dengan segera',
+      'Tell Admin and Customer Service about any delay | Maklumkan Admin dan Customer Service jika ada kelewatan' ] },
+    { k:'c', ids:'csIds', name:'Customer Service', cls:'h-c', sum:'Talks to the client | Berhubung dengan pelanggan', lines:[
+      'Answer client questions on time (WhatsApp, email, call) | Jawab pertanyaan pelanggan tepat masa (WhatsApp, emel, panggilan)',
+      'Update the client on each shipment stage | Maklumkan pelanggan setiap peringkat shipment',
+      'Tell the client early if there is a delay or problem | Maklumkan pelanggan awal jika ada kelewatan atau masalah',
+      'Follow up on complaints until they are solved | Susul aduan sehingga selesai' ] } ];
+  async function getClientRoles(){
+    const saved = await getList(K_CLIENT_ROLES);
+    return CLIENT_ROLES.map(r => { const m = (Array.isArray(saved) ? saved : []).find(x => x && x.k === r.k); return m ? { ...r, sum: m.sum || '', lines: m.lines || [] } : r; });
+  }
+  const roleText = t => { const i = String(t).indexOf('|'); return i < 0 ? [String(t).trim(), ''] : [t.slice(0, i).trim(), t.slice(i + 1).trim()]; };
+  // Three cards, closed until tapped, except the worker's own role.
+  function clientRolesHtml(roles, opts){
+    const two = t => { const [en, my] = roleText(t); return `${escapeHtml(en)}${my ? `<span class="cr-my">${escapeHtml(my)}</span>` : ''}`; };
+    return `<style>
+        .cr{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:8px;align-items:start;margin:10px 0 14px;}
+        .cr details{border:1px solid var(--line,#E2E6EE);border-radius:10px;overflow:hidden;background:#fff;}
+        .cr summary{cursor:pointer;padding:9px 12px;font-size:12.5px;font-weight:700;list-style:none;display:flex;gap:8px;align-items:flex-start;} .cr summary::-webkit-details-marker{display:none;}
+        .cr summary>span:first-child{flex:1;} .cr summary::after{content:'+';font-size:15px;line-height:1;} .cr details[open] summary::after{content:'\\2212';}
+        .cr .h-a{background:#E6EEFD;color:#1D4ED8;} .cr .h-o{background:#FDF1DE;color:#A15C00;} .cr .h-c{background:#E1F5EC;color:#0B7A55;}
+        .cr .cr-sum{display:block;font-weight:500;font-size:11.5px;color:var(--ink);margin-top:2px;} .cr .cr-you{font-size:10px;font-weight:700;background:#fff;border-radius:999px;padding:2px 7px;white-space:nowrap;}
+        .cr ul{margin:0;padding:8px 12px 10px 27px;font-size:12.5px;line-height:1.4;color:var(--ink);} .cr li{margin:5px 0;} .cr-my{display:block;font-size:11.5px;color:var(--muted);font-weight:400;}
+      </style>
+      <div class="cr">${roles.map(r => { const you = (opts.mine || []).includes(r.k);
+        return `<details ${opts.open || you ? 'open' : ''}><summary class="${r.cls}"><span>${r.name}<span class="cr-sum">${two(r.sum)}</span></span>${you ? '<span class="cr-you">Your role</span>' : ''}</summary>
+          <ul>${r.lines.map(l => `<li>${two(l)}</li>`).join('')}</ul></details>`; }).join('')}</div>`;
+  }
   const clientHasWorker = (c, id) => (c.adminIds || []).includes(id) || (c.opsIds || []).includes(id) || (c.csIds || []).includes(id);
   const CL_ADMIN = '#2563EB', CL_CS = '#0E9F6E', CL_BOTH = '#7C3AED';
   const shortName = n => String(n || '').trim().split(/\s+/).slice(0, 2).join(' ');
@@ -10874,7 +10919,7 @@ const pts = d => Number(d.points) || DEMERIT_POINTS;
     const el = document.getElementById('view-clients');
     if(!el) return;
     el.innerHTML = '<div class="empty">Loading…</div>';
-    const [clients, workers] = await Promise.all([getClients(), getWorkers()]);
+    const [clients, workers, roles] = await Promise.all([getClients(), getWorkers(), getClientRoles()]);
     const people = workers.filter(w => !w.disabled).sort((a, b) => String(a.name).localeCompare(String(b.name)));
     const byId = new Map(workers.map(w => [w.id, w]));
     clients.sort((a, b) => String(a.name).localeCompare(String(b.name)));
@@ -10886,6 +10931,8 @@ const pts = d => Number(d.points) || DEMERIT_POINTS;
           <button class="btn btn-ghost btn-sm" id="cg-png" type="button">⬇ Download picture</button>
         </div>
         <div class="help" style="margin-top:6px;">Who handles which client. Tap a client to change its people in the form below. Heads can see and search the whole list from their own page. Other workers see only the clients they are on. Only admins can change it.</div>
+        <div id="cr-host">${clientRolesHtml(roles, {})}</div>
+        <div style="text-align:right;margin:-6px 0 10px;"><button class="btn btn-ghost btn-sm" id="cr-edit" type="button">✏️ Edit role explanations</button></div>
         <div id="cg-host">${clientGridHtml(clients, workers, { editable: true })}</div>
       </div>
       <div class="card" id="cl-form-card">
@@ -10915,9 +10962,25 @@ const pts = d => Number(d.points) || DEMERIT_POINTS;
           </div>`).join('') || '<div class="help">No clients yet. Add the first one above.</div>'}
       </div>`;
     wireClientGrid(el, id => renderClientsAdmin(id));
+    document.getElementById('cr-edit').onclick = function(){
+      const host = document.getElementById('cr-host'); this.style.display = 'none';
+      host.innerHTML = `<div style="border:1px solid var(--line,#E2E6EE);border-radius:10px;padding:12px;margin:10px 0 14px;">
+        <div class="help" style="margin:0 0 10px;">One task per line. Put Malay after a <b>|</b> sign, like: <b>Check the cargo | Periksa kargo</b></div>
+        ${roles.map(r => `<div class="field"><label>${r.name}</label><input type="text" id="cr-s-${r.k}" maxlength="160" value="${escapeHtml(r.sum)}" style="margin-bottom:6px;"><textarea id="cr-l-${r.k}" rows="7" style="width:100%;font-size:13px;line-height:1.5;">${escapeHtml(r.lines.join('\n'))}</textarea></div>`).join('')}
+        <div style="display:flex;gap:8px;"><button class="btn btn-primary" id="cr-save" style="flex:1;">Save explanations</button><button class="btn btn-ghost" id="cr-cancel">Cancel</button></div>
+        <div id="cr-msg" style="margin-top:8px;font-size:12.5px;color:var(--red);"></div></div>`;
+      document.getElementById('cr-cancel').onclick = () => renderClientsAdmin(editId);
+      document.getElementById('cr-save').onclick = async function(){
+        const next = roles.map(r => ({ k: r.k, sum: document.getElementById('cr-s-' + r.k).value.trim(), lines: document.getElementById('cr-l-' + r.k).value.split('\n').map(x => x.trim()).filter(Boolean).slice(0, 20) }));
+        if(next.some(r => !r.lines.length)){ document.getElementById('cr-msg').textContent = 'Each role needs at least one task.'; return; }
+        this.disabled = true; this.textContent = 'Saving…';
+        if(await setList(K_CLIENT_ROLES, next)) renderClientsAdmin(editId);
+        else { this.disabled = false; this.textContent = 'Save explanations'; document.getElementById('cr-msg').textContent = 'Could not save. Try again.'; }
+      };
+    };
     document.getElementById('cg-png').onclick = async function(){
       this.disabled = true; const was = this.textContent; this.textContent = 'Making picture…';
-      try{ await downloadClientsPng(clients, workers); }
+      try{ await downloadClientsPng(clients, workers, roles); }
       catch(e){ alert('Could not make the picture: ' + e.message); }
       this.disabled = false; this.textContent = was;
     };
@@ -10955,7 +11018,7 @@ const pts = d => Number(d.points) || DEMERIT_POINTS;
   // outside library): title and date, a row per client with its Admin,
   // Operation and Customer service people as coloured name tags, any role
   // with nobody flagged "none", and how many clients each person handles.
-  async function downloadClientsPng(clients, workers){
+  async function downloadClientsPng(clients, workers, roles){
     try{ if(document.fonts && document.fonts.ready) await document.fonts.ready; }catch(e){}
     const byId = new Map(workers.map(w => [w.id, w]));
     const list = clients.slice().sort((a, b) => String(a.name).localeCompare(String(b.name)));
@@ -11002,7 +11065,11 @@ const pts = d => Number(d.points) || DEMERIT_POINTS;
       .map(([id, n]) => byId.get(id).name + '  ' + n);
     const loadLay = layTags(loadItems, W - 2 * PAD);
     const gaps = list.filter(c => ['adminIds', 'opsIds', 'csIds'].some(k => !(c[k] || []).some(id => byId.has(id)))).length;
-    const HEAD = 120, THEAD = 46;
+    // Role explanations, English, in three boxes under the title.
+    const RW = (W - 2 * PAD - 32) / 3, R_FONT = '500 15px Inter, sans-serif';
+    const rBox = (roles || []).map(r => ({ r, sum: roleText(r.sum)[0], tasks: r.lines.map(l => wrapText(roleText(l)[0], RW - 48, R_FONT)) }));
+    const rH = rBox.length ? Math.max(...rBox.map(b => 66 + b.tasks.reduce((n, t) => n + t.length * 20 + 6, 0) + 10)) : 0;
+    const TOP = 126, HEAD = TOP + (rH ? rH + 18 : 0), THEAD = 46;
     const H = HEAD + THEAD + rows.reduce((a, r) => a + r.h, 0) + (loadItems.length ? 60 + loadLay.h : 0) + 70;
     const cv = document.createElement('canvas'); cv.width = W * scale; cv.height = H * scale;
     const g = cv.getContext('2d'); g.scale(scale, scale);
@@ -11017,6 +11084,13 @@ const pts = d => Number(d.points) || DEMERIT_POINTS;
     g.font = '600 16px Inter, sans-serif';
     g.fillStyle = gaps ? '#B42318' : '#0B7A55';
     g.fillText(gaps ? gaps + ' client' + (gaps === 1 ? '' : 's') + ' missing a role' : '✓ Every client covered', PAD, 108);
+    rBox.forEach((b, i) => {
+      const col = cols[i + 1], bx = PAD + i * (RW + 16); pill(bx, TOP, RW, rH, 10, '#F8FAFC'); pill(bx, TOP, RW, 56, 10, col.head);
+      g.fillStyle = col.ink; g.font = '700 16px Inter, sans-serif'; g.fillText(b.r.name, bx + 16, TOP + 19);
+      g.fillStyle = '#14213D'; g.font = '500 14px Inter, sans-serif'; g.fillText(b.sum, bx + 16, TOP + 40);
+      let ty = TOP + 76; g.font = R_FONT;
+      b.tasks.forEach(t => { g.fillText('•', bx + 16, ty); t.forEach(ln => { g.fillText(ln, bx + 32, ty); ty += 20; }); ty += 6; });
+    });
     // Table head
     let x = PAD, y = HEAD;
     cols.forEach(col => { g.fillStyle = col.head; g.fillRect(x, y, col.w, THEAD); g.fillStyle = col.ink; g.font = '700 15px Inter, sans-serif'; g.fillText(col.label, x + CELL_PAD, y + THEAD / 2); x += col.w; });
@@ -11060,9 +11134,8 @@ const pts = d => Number(d.points) || DEMERIT_POINTS;
 
   async function renderWorkerClients(body, worker){
     body.innerHTML = '<div class="empty">Loading…</div>';
-    const [clients, workers] = await Promise.all([getClients(), getWorkers()]);
+    const [clients, workers, roles] = await Promise.all([getClients(), getWorkers(), getClientRoles()]);
     clients.sort((a, b) => String(a.name).localeCompare(String(b.name)));
-    const byId = new Map(workers.map(w => [w.id, w]));
     // A worker sees only the clients they are on, with everyone else who
     // handles those clients. A head sees and searches the whole list.
     const head = !!worker.isHead;
@@ -11072,6 +11145,7 @@ const pts = d => Number(d.points) || DEMERIT_POINTS;
       <div class="eyebrow" style="margin-top:14px;margin-bottom:6px;">${head ? 'All clients · Semua pelanggan' : 'My clients · Pelanggan saya'}</div>
       <div class="card" style="padding:12px 8px;">
         <div style="font-weight:700;font-size:13.5px;margin:0 4px 4px;">${head ? `${clients.length} client${clients.length === 1 ? '' : 's'}${mine.length ? ` · you handle ${mine.length}` : ''} · view only` : `You handle ${mine.length} client${mine.length === 1 ? '' : 's'} · Anda mengendalikan ${mine.length} pelanggan`}</div>
+        ${clientRolesHtml(roles, { mine: roles.filter(r => mine.some(c => (c[r.ids] || []).includes(worker.id))).map(r => r.k) })}
         ${clientGridHtml(head ? clients : mine, workers, { meId: worker.id, fit: true, noLoad: !head })}
       </div>`;
     document.getElementById('wp-back').onclick = e => { e.preventDefault(); renderWorkerDashboard(body, worker); };
